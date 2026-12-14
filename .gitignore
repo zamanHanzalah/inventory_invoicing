@@ -12,6 +12,11 @@ dist
 dist-ssr
 *.local
 
+# Local SQLite database (created and migrated on first run)
+database.sqlite
+database.sqlite-wal
+database.sqlite-shm
+
 # Editor directories and files
 .vscode/*
 !.vscode/extensions.json

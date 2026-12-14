@@ -1,0 +1,192 @@
+import type { NextFunction, Request, Response } from "express";
+import { ZodError, type ZodTypeAny, type z } from "zod";
+import { MESSAGES } from "../../src/lib/validation";
+
+export class AppError extends Error {
+  status: number;
+  code: string;
+  field?: string;
+  fields?: Record<string, string>;
+
+  constructor(
+    status: number,
+    code: string,
+    message: string,
+    options: { field?: string; fields?: Record<string, string> } = {},
+  ) {
+    super(message);
+    this.name = "AppError";
+    this.status = status;
+    this.code = code;
+    this.field = options.field;
+    this.fields = options.fields;
+  }
+}
+
+export function badRequest(
+  message: string,
+  field?: string,
+  fields?: Record<string, string>,
+) {
+  return new AppError(400, "VALIDATION_ERROR", message, { field, fields });
+}
+
+export function notFound(message: string, code = "NOT_FOUND") {
+  return new AppError(404, code, message);
+}
+
+export function conflict(message: string, code: string, field?: string) {
+  return new AppError(409, code, message, { field });
+}
+
+export function fieldErrorsFromZod(error: ZodError): Record<string, string> {
+  const fields: Record<string, string> = {};
+  for (const issue of error.issues) {
+    const key = issue.path.length > 0 ? String(issue.path[0]) : "_form";
+    if (!fields[key]) fields[key] = issue.message;
+  }
+  return fields;
+}
+
+/** Validates a request body and throws a field-mapped 400 on failure. */
+export function parseBody<S extends ZodTypeAny>(
+  schema: S,
+  body: unknown,
+): z.infer<S> {
+  const result = schema.safeParse(body ?? {});
+  if (result.success) return result.data;
+
+  const fields = fieldErrorsFromZod(result.error);
+  const firstField = Object.keys(fields)[0];
+  const message = firstField ? fields[firstField] : "Invalid request.";
+  throw badRequest(message, firstField, fields);
+}
+
+export function parseId(raw: string, label = "id"): number {
+  const value = Number(raw);
+  if (!Number.isInteger(value) || value <= 0) {
+    throw badRequest(`Invalid ${label}.`);
+  }
+  return value;
+}
+
+/** Turns SQLite constraint violations into the same friendly messages the UI shows. */
+export function translateSqliteError(error: unknown): AppError | null {
+  if (!error || typeof error !== "object") return null;
+  const code = String((error as { code?: unknown }).code ?? "");
+  const message = String((error as { message?: unknown }).message ?? "");
+
+  if (!code.startsWith("SQLITE_CONSTRAINT")) return null;
+
+  if (code === "SQLITE_CONSTRAINT_UNIQUE" || code === "SQLITE_CONSTRAINT_PRIMARYKEY") {
+    if (message.includes("inventory_items.imei")) {
+      return conflict(MESSAGES.imeiDuplicate, "IMEI_DUPLICATE", "imei");
+    }
+    if (message.includes("orders.order_number")) {
+      return conflict(MESSAGES.orderNumberTaken, "ORDER_NUMBER_TAKEN", "orderNumber");
+    }
+    if (message.includes("order_items.order_id")) {
+      return conflict(
+        "This model is already on the order.",
+        "ORDER_ITEM_DUPLICATE",
+      );
+    }
+    return conflict("This record already exists.", "UNIQUE_VIOLATION");
+  }
+
+  if (code === "SQLITE_CONSTRAINT_CHECK") {
+    if (message.includes("inventory_items_imei_format")) {
+      return badRequest(MESSAGES.imeiFormat, "imei");
+    }
+    if (message.includes("phone_models_price_range") || message.includes("order_items_price_range")) {
+      return badRequest("Unit price must be greater than 0 and at most 10,000.", "unitPrice");
+    }
+    if (message.includes("phone_models_name_length")) {
+      return badRequest(
+        "Model name is required and must be 100 characters or fewer.",
+        "modelName",
+      );
+    }
+    if (message.includes("order_items_quantity_positive")) {
+      return badRequest("Quantity must be greater than 0.", "quantity");
+    }
+    if (message.includes("shipments_date_format")) {
+      return badRequest("Shipment date must be a valid date.", "shipmentDate");
+    }
+    if (message.includes("shipments_supplier_not_empty")) {
+      return badRequest("Supplier name is required.", "supplierName");
+    }
+    if (message.includes("orders_status_valid")) {
+      return badRequest("Invalid order status.", "status");
+    }
+    if (message.includes("orders_number_not_empty")) {
+      return badRequest("Order number is required.", "orderNumber");
+    }
+    if (message.includes("orders_customer_not_empty")) {
+      return badRequest("Customer name is required.", "customerName");
+    }
+    if (message.includes("inventory_items_status_consistency") || message.includes("inventory_items_status_valid")) {
+      return conflict(
+        "That IMEI's stock status is inconsistent and the change was rejected.",
+        "INVENTORY_STATE",
+      );
+    }
+    return badRequest("The database rejected that value.", "constraint");
+  }
+
+  if (code === "SQLITE_CONSTRAINT_FOREIGNKEY") {
+    return badRequest(
+      "A referenced record does not exist (or is still in use).",
+      "foreignKey",
+    );
+  }
+
+  if (code === "SQLITE_CONSTRAINT_NOTNULL") {
+    return badRequest("A required value is missing.", "required");
+  }
+
+  return badRequest("The database rejected that change.", "constraint");
+}
+
+export function errorHandler(
+  error: unknown,
+  _req: Request,
+  res: Response,
+  // eslint-disable-next-line @typescript-eslint/no-unused-vars
+  _next: NextFunction,
+) {
+  let appError: AppError;
+
+  if (error instanceof AppError) {
+    appError = error;
+  } else if (error instanceof ZodError) {
+    const fields = fieldErrorsFromZod(error);
+    const firstField = Object.keys(fields)[0];
+    appError = badRequest(
+      firstField ? fields[firstField] : "Invalid request.",
+      firstField,
+      fields,
+    );
+  } else {
+    const translated = translateSqliteError(error);
+    if (translated) {
+      appError = translated;
+    } else {
+      console.error("[api] unhandled error:", error);
+      appError = new AppError(500, "INTERNAL_ERROR", "Something went wrong on the server.");
+    }
+  }
+
+  if (appError.status >= 500) {
+    console.error("[api] error:", appError.message);
+  }
+
+  res.status(appError.status).json({
+    error: {
+      code: appError.code,
+      message: appError.message,
+      field: appError.field,
+      fields: appError.fields,
+    },
+  });
+}
