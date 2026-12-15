@@ -18,7 +18,9 @@ import { normalizePartyInput } from "../partyInput";
 
 export const customersRouter = Router();
 
-customersRouter.get("/customers", requireAuth, (req, res) => {
+customersRouter.use("/customers", requireAuth, requireManager);
+
+customersRouter.get("/customers", (req, res) => {
   const list = parseListQuery(req);
   const filters = combine([
     textMatch(list.q, [

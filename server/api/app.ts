@@ -8,7 +8,9 @@ import { resolveSessionUser } from "./middleware/auth";
 import { shipmentsRouter } from "./routes/shipments";
 import { modelsRouter } from "./routes/models";
 import { ordersRouter } from "./routes/orders";
+import { packingRouter } from "./routes/packing";
 import { invoiceRouter } from "./routes/invoice";
+import { databaseRouter } from "./routes/database";
 import { inventoryRouter } from "./routes/inventory";
 import { statsRouter } from "./routes/stats";
 import { authRouter } from "./routes/auth";
@@ -61,9 +63,11 @@ export function createApiApp() {
   app.use(shipmentsRouter);
   app.use(modelsRouter);
   app.use(ordersRouter);
+  app.use(packingRouter);
   app.use(invoiceRouter);
   app.use(inventoryRouter);
   app.use(statsRouter);
+  app.use(databaseRouter);
 
   app.use((_req, res) => {
     res.status(404).json({

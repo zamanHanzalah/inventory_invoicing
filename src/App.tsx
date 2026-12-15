@@ -16,8 +16,11 @@ import Index from "./pages/Index";
 import Shipments from "./pages/Shipments";
 import ShipmentDetail from "./pages/ShipmentDetail";
 import Orders from "./pages/Orders";
+import OrderDetail from "./pages/OrderDetail";
+import Packing from "./pages/Packing";
 import OrderPacking from "./pages/OrderPacking";
 import Invoice from "./pages/Invoice";
+import Database from "./pages/Database";
 import Inventory from "./pages/Inventory";
 import Customers from "./pages/Customers";
 import Suppliers from "./pages/Suppliers";
@@ -67,10 +70,32 @@ const App = () => (
                   </RequireRole>
                 }
               />
-              <Route path="/orders" element={<Orders />} />
-              <Route path="/packing" element={<Orders packingQueue />} />
-              <Route path="/orders/:id" element={<OrderPacking />} />
-              <Route path="/invoices" element={<Invoices />} />
+              <Route
+                path="/orders"
+                element={
+                  <RequireRole roles={MANAGER_ROLES}>
+                    <Orders />
+                  </RequireRole>
+                }
+              />
+              <Route
+                path="/orders/:id"
+                element={
+                  <RequireRole roles={MANAGER_ROLES}>
+                    <OrderDetail />
+                  </RequireRole>
+                }
+              />
+              <Route path="/packing" element={<Packing />} />
+              <Route path="/packing/:id" element={<OrderPacking />} />
+              <Route
+                path="/invoices"
+                element={
+                  <RequireRole roles={MANAGER_ROLES}>
+                    <Invoices />
+                  </RequireRole>
+                }
+              />
               <Route path="/inventory" element={<Inventory />} />
               <Route
                 path="/customers"
@@ -112,6 +137,14 @@ const App = () => (
                   </RequireRole>
                 }
               />
+              <Route
+                path="/database"
+                element={
+                  <RequireRole roles={["admin"]}>
+                    <Database />
+                  </RequireRole>
+                }
+              />
               <Route path="/account/password" element={<ChangePassword />} />
             </Route>
 
@@ -120,7 +153,9 @@ const App = () => (
               path="/orders/:id/invoice"
               element={
                 <RequireAuth>
-                  <Invoice />
+                  <RequireRole roles={MANAGER_ROLES}>
+                    <Invoice />
+                  </RequireRole>
                 </RequireAuth>
               }
             />

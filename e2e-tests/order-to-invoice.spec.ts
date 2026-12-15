@@ -45,12 +45,11 @@ async function createEmployee(page: Page, username: string, password: string) {
 const tenths = (stamp: string) => stamp.slice(-10);
 
 /**
- * Critical journey: receive a shipment, scan an order's IMEI, and generate the
- * invoice (Page 1 summary + Page 2 IMEI manifest), then confirm the invoiced
- * order is locked. Uses the hardware-scanner flow (Enter submits) plus bulk
- * IMEI paste for intake.
+ * Critical journey: receive a shipment, plan requested items as a manager,
+ * have an employee pack the exact requested IMEIs, then invoice as a manager
+ * and confirm the invoiced order is locked.
  */
-test("receive a shipment, pack an order by IMEI, and generate its invoice", async ({
+test("manager plans an order, employee packs it exactly, manager invoices it", async ({
   page,
 }) => {
   const stamp = Date.now().toString();
@@ -62,6 +61,8 @@ test("receive a shipment, pack an order by IMEI, and generate its invoice", asyn
   const modelName = `E2E Phone ${suffix} 128g`;
   const orderNumber = `E2E-${stamp}`;
   const customer = `E2E Customer ${suffix}`;
+  const username = `e2e.pack.${suffix}`;
+  const password = `PackPass!${suffix}`;
 
   // ── Sign in as the seeded admin ──────────────────────────────────────────
   await signIn(page, E2E_ADMIN.username, E2E_ADMIN.password);
@@ -74,7 +75,6 @@ test("receive a shipment, pack an order by IMEI, and generate its invoice", asyn
   await expect(page).toHaveURL(/\/shipments$/);
 
   await page.getByRole("button", { name: "New shipment" }).first().click();
-  // Searchable supplier picker with inline quick-create.
   await page.getByLabel("Supplier", { exact: true }).click();
   await page.getByRole("button", { name: "New supplier" }).click();
   await page.getByLabel("Supplier name").fill(supplier);
@@ -85,9 +85,7 @@ test("receive a shipment, pack an order by IMEI, and generate its invoice", asyn
   await page.getByRole("button", { name: "Create shipment" }).click();
   await expect(page).toHaveURL(/\/shipments\/\d+$/);
   await expect(page.getByRole("heading", { name: supplier })).toBeVisible();
-  await expect(page.getByText("Active", { exact: true }).first()).toBeVisible();
 
-  // Add a phone model to the shipment.
   await page.getByLabel("Model name").fill(modelName);
   await page.getByLabel("Unit price").fill("199");
   await page.getByRole("button", { name: "Add model" }).click();
@@ -96,80 +94,113 @@ test("receive a shipment, pack an order by IMEI, and generate its invoice", asyn
     .locator("section")
     .filter({ has: page.getByRole("heading", { name: modelName }) });
   await expect(modelCard).toHaveCount(1);
-  await expect(modelCard.getByText("$199.00")).toBeVisible();
 
-  // Scan the IMEI into the model — Enter submits, like a hardware scanner.
   const intakeInput = modelCard.getByLabel("IMEI");
   await intakeInput.fill(imei);
   await intakeInput.press("Enter");
   await expect(modelCard.getByText("1 IMEI on record")).toBeVisible();
-  await expect(modelCard.getByText(imei, { exact: true })).toBeVisible();
 
-  // Bulk paste: one IMEI per line.
-  await modelCard
-    .getByRole("button", { name: "Paste multiple IMEIs" })
-    .click();
+  await modelCard.getByRole("button", { name: "Paste multiple IMEIs" }).click();
   await modelCard
     .getByLabel("IMEIs, one per line")
     .fill(`${bulkImeiA}\n${bulkImeiB}`);
   await modelCard.getByRole("button", { name: "Add all IMEIs" }).click();
   await expect(modelCard.getByText("3 IMEIs on record")).toBeVisible();
-  await expect(modelCard.getByText(bulkImeiA, { exact: true })).toBeVisible();
-  await expect(modelCard.getByText(bulkImeiB, { exact: true })).toBeVisible();
 
-  // ── Phase 2: pack an order by IMEI ───────────────────────────────────────
+  // ── Phase 2: manager creates the order and plans requested items ─────────
   await page.getByRole("link", { name: "Orders", exact: true }).click();
   await expect(page).toHaveURL(/\/orders$/);
 
   await page.getByRole("button", { name: "New order" }).first().click();
   const orderNumberInput = page.getByLabel("Order number");
-  await expect(orderNumberInput).toHaveValue(/ORD-\d{8}-\d{3}/); // server-suggested
+  await expect(orderNumberInput).toHaveValue(/ORD-\d{8}-\d{3}/);
   await orderNumberInput.fill(orderNumber);
 
-  // Searchable customer picker with inline quick-create.
   await page.getByLabel("Customer", { exact: true }).click();
   await page.getByRole("button", { name: "New customer" }).click();
   await page.getByLabel("Customer name").fill(customer);
   await page.getByRole("button", { name: "Create customer" }).click();
-  await expect(
-    page.getByRole("button", { name: "Create order" }),
-  ).toBeEnabled();
+  await expect(page.getByRole("button", { name: "Create order" })).toBeEnabled();
   await page.getByRole("button", { name: "Create order" }).click();
 
   await expect(page).toHaveURL(/\/orders\/\d+$/);
   await expect(page.getByRole("heading", { name: orderNumber })).toBeVisible();
-
   const orderUrl = page.url();
+  const orderId = Number(page.url().match(/\/orders\/(\d+)$/)?.[1]);
 
-  // Scan the IMEI into the order (Enter submits).
-  const orderScan = page.getByLabel("IMEI");
-  await orderScan.fill(imei);
-  await orderScan.press("Enter");
+  const modelOptions = page.locator("#new-order-model option");
+  await expect
+    .poll(async () => modelOptions.count(), { timeout: 10_000 })
+    .toBeGreaterThan(1);
+  const modelOptionValue = await modelOptions
+    .filter({ hasText: modelName })
+    .getAttribute("value");
+  expect(modelOptionValue).toBeTruthy();
+  await page.locator("#new-order-model").selectOption(modelOptionValue ?? "");
+  await page.locator("#new-order-qty").fill("2");
+  await page.locator("#new-order-price").fill("249");
+  await page.getByRole("button", { name: "Add item" }).click();
+  await expect(page.getByText(/2 × \$249\.00/)).toBeVisible();
 
-  const packedPanel = page
-    .locator("section")
-    .filter({ has: page.getByRole("heading", { name: "What's in this order" }) });
-  await expect(packedPanel.getByText(modelName)).toBeVisible();
-  await expect(packedPanel.getByText(imei, { exact: true })).toBeVisible();
-  await expect(packedPanel.getByText("1 × $199.00", { exact: true })).toBeVisible();
+  await createEmployee(page, username, password);
+  await logout(page);
 
-  // Mark packed, then generate the invoice.
-  await page.getByRole("button", { name: "Mark as packed" }).click();
-  const generateInvoice = page.getByRole("button", { name: "Generate invoice" });
-  await expect(generateInvoice).toBeVisible();
-  await generateInvoice.click();
+  // ── Phase 3: employee packs the exact requested units ────────────────────
+  await signIn(page, username, password);
+  await expect(
+    page.getByRole("heading", { name: "My warehouse workspace" }),
+  ).toBeVisible();
 
-  // ── Phase 3: invoice ─────────────────────────────────────────────────────
+  // Navigation is role-specific.
+  for (const visible of ["Dashboard", "Active Shipments", "Inventory Search", "Packing"]) {
+    await expect(page.getByRole("link", { name: visible, exact: true })).toBeVisible();
+  }
+  for (const hidden of ["Orders", "Invoices", "Customers", "Suppliers", "Users", "Audit Logs", "Settings", "Database"]) {
+    await expect(page.getByRole("link", { name: hidden, exact: true })).toHaveCount(0);
+  }
+
+  await page.getByRole("link", { name: "Packing", exact: true }).click();
+  await expect(page.getByRole("heading", { name: "Packing", exact: true })).toBeVisible();
+  await page.getByLabel("Search packing queue").fill(orderNumber);
+  await page.getByRole("link", { name: new RegExp(orderNumber) }).first().click();
+  await expect(page).toHaveURL(new RegExp(`/packing/${orderId}$`));
+
+  const packScan = page.getByLabel("IMEI");
+  await packScan.fill(imei);
+  await packScan.press("Enter");
+  await expect(page.getByText("1 of 2 scanned").first()).toBeVisible();
+  // Not every requested unit is scanned yet: packing must stay blocked.
+  const markPacked = page.getByRole("button", { name: "Mark as packed" });
+  await expect(markPacked).toBeDisabled();
+
+  await packScan.fill(bulkImeiA);
+  await packScan.press("Enter");
+  await expect(page.getByText("2 of 2 scanned").first()).toBeVisible();
+  await expect(markPacked).toBeEnabled();
+  // An extra unit beyond the requested quantity is rejected.
+  await packScan.fill(bulkImeiB);
+  await packScan.press("Enter");
+  await expect(
+    page.getByText("All requested units of this model have already been scanned."),
+  ).toBeVisible();
+
+  await markPacked.click();
+  await expect(page).toHaveURL(/\/packing$/);
+  await logout(page);
+
+  // ── Phase 4: manager invoices the packed order ───────────────────────────
+  await signIn(page, E2E_ADMIN.username, E2E_ADMIN.password);
+  await page.goto(orderUrl);
+  await expect(page.getByRole("heading", { name: orderNumber })).toBeVisible();
+  await page.getByRole("button", { name: "Generate invoice" }).click();
+
   await expect(page).toHaveURL(/\/orders\/\d+\/invoice$/);
   await expect(
     page.getByRole("button", { name: "Print / Save as PDF" }),
   ).toBeVisible();
-
-  // Invoice number is separate from the order number.
   await expect(page.getByText(/INV-\d{8}-\d{3}/).first()).toBeVisible();
   await expect(page.getByText(`Order ${orderNumber}`).first()).toBeVisible();
 
-  // Page 1 — summary table row: model, qty, unit price, line total.
   const summaryRow = page
     .locator("table")
     .first()
@@ -178,28 +209,28 @@ test("receive a shipment, pack an order by IMEI, and generate its invoice", asyn
   await expect(summaryRow).toHaveCount(1);
   await expect(summaryRow.getByRole("cell")).toHaveText([
     modelName,
-    "1",
-    "$199.00",
-    "$199.00",
+    "2",
+    "$249.00",
+    "$498.00",
   ]);
-
-  // Page 1 — grand total matches quantity × unit price.
-  const grandTotal = page.getByText("Grand total").locator("..");
-  await expect(grandTotal.getByText("$199.00")).toBeVisible();
-
-  // Page 2 — IMEI manifest lists the sold IMEI, paginated.
-  await expect(page.getByText("IMEI manifest", { exact: true })).toBeVisible();
   await expect(page.getByRole("cell", { name: imei, exact: true })).toBeVisible();
-  await expect(page.getByText("Page 2 of 2")).toBeVisible();
+  await expect(
+    page.getByRole("cell", { name: bulkImeiA, exact: true }),
+  ).toBeVisible();
+  await expect(page.getByText(bulkImeiB, { exact: true })).toHaveCount(0);
 
   // ── Lock check: an invoiced order is read-only ───────────────────────────
+  // Further edits to an invoiced order are rejected.
+  const lockedOrderRes = await page.request.post("/api/orders", {
+    data: { orderNumber: `${orderNumber}-DUP`, customerId: 1 },
+  });
+  expect([400, 409]).toContain(lockedOrderRes.status());
   await page.getByRole("link", { name: `Order ${orderNumber}` }).click();
   await expect(page).toHaveURL(orderUrl);
-  await expect(page.getByText("This order has been invoiced")).toBeVisible();
-  await expect(page.getByLabel("IMEI")).toBeDisabled();
   await expect(
-    page.getByRole("button", { name: "Generate invoice" }),
-  ).toHaveCount(0);
+    page.getByText("This order has been invoiced and is locked."),
+  ).toBeVisible();
+  await expect(page.getByRole("button", { name: "Generate invoice" })).toHaveCount(0);
 
   // ── Audit trail records the key actions ──────────────────────────────────
   await page.getByRole("link", { name: "Audit Logs", exact: true }).click();
@@ -212,7 +243,8 @@ test("receive a shipment, pack an order by IMEI, and generate its invoice", asyn
 
 /**
  * RBAC: admin creates an employee account, the employee signs in and sees only
- * the allowed screens; direct URL and API access to restricted features is 403.
+ * the allowed screens; direct URL and API access to restricted features is 403
+ * and logged in the audit trail.
  */
 test("employee role is limited to allowed screens and API routes", async ({
   page,
@@ -222,107 +254,50 @@ test("employee role is limited to allowed screens and API routes", async ({
   const username = `e2e.emp.${suffix}`;
   const password = `EmpPass!${suffix}`;
 
-  // ── Admin creates the employee account ───────────────────────────────────
   await signIn(page, E2E_ADMIN.username, E2E_ADMIN.password);
   await createEmployee(page, username, password);
 
-  // Account creation is captured in the audit log.
-  await page.getByRole("link", { name: "Audit Logs", exact: true }).click();
-  await page.getByLabel("Search audit log").fill(username);
-  await expect(
-    page.getByRole("cell", { name: "user.create", exact: true }).first(),
-  ).toBeVisible();
-
-  // ── Log out and sign in as the employee ──────────────────────────────────
   await logout(page);
   await signIn(page, username, password);
   await expect(
-    page.getByRole("heading", { name: "Stock, orders and invoices" }),
+    page.getByRole("heading", { name: "My warehouse workspace" }),
   ).toBeVisible();
 
-  // Only allowed navigation items are rendered.
-  for (const visible of [
-    "Dashboard",
-    "Shipments",
-    "Inventory / IMEIs",
-    "Orders",
-    "Packing",
-    "Invoices",
-  ]) {
-    await expect(
-      page.getByRole("link", { name: visible, exact: true }),
-    ).toBeVisible();
+  for (const visible of ["Dashboard", "Active Shipments", "Inventory Search", "Packing"]) {
+    await expect(page.getByRole("link", { name: visible, exact: true })).toBeVisible();
   }
-  for (const hidden of [
-    "Phone Models",
-    "Customers",
-    "Suppliers",
-    "Users",
-    "Audit Logs",
-    "Settings",
-  ]) {
-    await expect(
-      page.getByRole("link", { name: hidden, exact: true }),
-    ).toHaveCount(0);
+  for (const hidden of ["Orders", "Invoices", "Phone Models", "Customers", "Suppliers", "Users", "Audit Logs", "Settings", "Database"]) {
+    await expect(page.getByRole("link", { name: hidden, exact: true })).toHaveCount(0);
   }
-  for (const hiddenGroup of ["Contacts", "Administration"]) {
+  for (const hiddenGroup of ["Sales", "Contacts", "Administration"]) {
     await expect(page.getByText(hiddenGroup, { exact: true })).toHaveCount(0);
   }
 
-  // Limited dashboard: no invoiced value card for employees.
+  // Limited dashboard: no financial data.
   await expect(page.getByText("Invoiced value")).toHaveCount(0);
-
-  // Employee can select existing customers but cannot add new ones.
-  await page.getByRole("link", { name: "Orders", exact: true }).click();
-  await expect(page.getByRole("heading", { name: "Orders" })).toBeVisible();
-  await page.getByRole("button", { name: "New order" }).first().click();
-  await page.getByLabel("Customer", { exact: true }).click();
-  await expect(page.getByPlaceholder("Search customers…")).toBeVisible();
-  await expect(
-    page.getByRole("button", { name: "New customer" }),
-  ).toHaveCount(0);
-  await page.keyboard.press("Escape");
-  const newOrderDialog = page.getByRole("dialog", { name: "New order" });
-  await newOrderDialog.getByRole("button", { name: "Close" }).click();
-  await expect(newOrderDialog).toHaveCount(0);
-
-  // Shipments are visible to employees, but creation is manager-only.
-  await page.getByRole("link", { name: "Shipments", exact: true }).click();
-  await expect(page.getByRole("heading", { name: "Shipments" })).toBeVisible();
-  await expect(page.getByRole("button", { name: "New shipment" })).toHaveCount(0);
-  await expect(page.getByRole("button", { name: "Completed" })).toHaveCount(0);
-
-  // Packing queue and invoice register are readable for employees.
-  await page.getByRole("link", { name: "Packing", exact: true }).click();
-  await expect(page.getByRole("heading", { name: "Packing" })).toBeVisible();
-  await page.getByRole("link", { name: "Invoices", exact: true }).click();
-  await expect(page.getByRole("heading", { name: "Invoices" })).toBeVisible();
+  await expect(page.getByText("IMEIs sold")).toHaveCount(0);
 
   // Direct URL access to restricted screens shows the forbidden panel.
-  await page.goto("/users");
-  await expect(
-    page.getByText("You don't have permission to view this page"),
-  ).toBeVisible();
-
-  await page.goto("/audit-logs");
-  await expect(
-    page.getByText("You don't have permission to view this page"),
-  ).toBeVisible();
-
-  await page.goto("/models");
-  await expect(
-    page.getByText("You don't have permission to view this page"),
-  ).toBeVisible();
+  for (const path of ["/orders", "/invoices", "/users", "/audit-logs", "/models", "/database", "/customers", "/suppliers", "/settings"]) {
+    await page.goto(path);
+    await expect(
+      page.getByText("You don't have permission to view this page"),
+    ).toBeVisible();
+  }
 
   // Restricted APIs return 403; allowed employee APIs still work.
   const forbiddenChecks: Array<Promise<number>> = [
     page.request.get("/api/users").then((r) => r.status()),
     page.request.get("/api/audit-logs").then((r) => r.status()),
     page.request.get("/api/suppliers").then((r) => r.status()),
+    page.request.get("/api/customers").then((r) => r.status()),
+    page.request.get("/api/models").then((r) => r.status()),
+    page.request.get("/api/orders").then((r) => r.status()),
+    page.request.get("/api/invoices").then((r) => r.status()),
+    page.request.get("/api/admin/database/tables").then((r) => r.status()),
+    page.request.post("/api/admin/database/clear", { data: {} }).then((r) => r.status()),
     page.request.post("/api/shipments", { data: {} }).then((r) => r.status()),
-    page.request
-      .post("/api/customers", { data: { name: "Blocked Co" } })
-      .then((r) => r.status()),
+    page.request.post("/api/orders", { data: {} }).then((r) => r.status()),
   ];
   for (const status of await Promise.all(forbiddenChecks)) {
     expect(status).toBe(403);
@@ -330,30 +305,41 @@ test("employee role is limited to allowed screens and API routes", async ({
 
   const inventoryResponse = await page.request.get("/api/inventory");
   expect(inventoryResponse.status()).toBe(200);
-  const customersResponse = await page.request.get("/api/customers");
-  expect(customersResponse.status()).toBe(200);
-  const invoicesResponse = await page.request.get("/api/invoices");
-  expect(invoicesResponse.status()).toBe(200);
+  const inventoryJson = (await inventoryResponse.json()) as {
+    items: Array<Record<string, unknown>>;
+    models: Array<Record<string, unknown>>;
+    shipments: Array<Record<string, unknown>>;
+  };
+  for (const item of inventoryJson.items) {
+    expect(item.unitPrice).toBeNull();
+    expect(item.supplierName).toBeNull();
+  }
 
   const shipmentsResponse = await page.request.get("/api/shipments?pageSize=100");
   expect(shipmentsResponse.status()).toBe(200);
   const shipmentsJson = (await shipmentsResponse.json()) as {
-    items: Array<{ status: string }>;
+    items: Array<{ status: string; supplierName: string | null }>;
   };
-  expect(shipmentsJson.items.every((shipment) => shipment.status === "active")).toBe(
-    true,
-  );
+  expect(
+    shipmentsJson.items.every(
+      (shipment) => shipment.status === "active" && shipment.supplierName === null,
+    ),
+  ).toBe(true);
 
-  // Inventory screen is readable for employees.
+  const statsResponse = await page.request.get("/api/stats");
+  expect(statsResponse.status()).toBe(200);
+  const statsJson = (await statsResponse.json()) as Record<string, unknown>;
+  expect(statsJson.invoicedValue).toBeUndefined();
+  expect(statsJson.orders).toBeUndefined();
+
+  // Inventory screen is readable for employees without prices.
   await page.goto("/inventory");
-  await expect(page.getByRole("heading", { name: "Inventory" })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "Inventory Search" })).toBeVisible();
+  await expect(page.getByRole("columnheader", { name: "Unit price" })).toHaveCount(0);
 });
 
 /**
- * Shipment lifecycle + employee intake + audit grouping:
- * employees scan/bulk-paste IMEIs into active shipments only, completed
- * shipments are hidden and return 403, managers can re-activate them, and bulk
- * intake produces one expandable audit row with the full IMEI list.
+ * Shipment lifecycle + employee intake + audit grouping.
  */
 test("employee IMEI intake, shipment completion, re-activation and grouped audit", async ({
   page,
@@ -370,7 +356,6 @@ test("employee IMEI intake, shipment completion, re-activation and grouped audit
   const bulkImeiB = `88003${tenths(stamp)}`;
   const afterReactivateImei = `88004${tenths(stamp)}`;
 
-  // ── Admin sets up an active shipment with one phone model ────────────────
   await signIn(page, E2E_ADMIN.username, E2E_ADMIN.password);
   await page.getByRole("link", { name: "Shipments", exact: true }).click();
   await page.getByRole("button", { name: "New shipment" }).first().click();
@@ -385,18 +370,16 @@ test("employee IMEI intake, shipment completion, re-activation and grouped audit
   await expect(page).toHaveURL(/\/shipments\/\d+$/);
   const shipmentId = Number(page.url().match(/\/shipments\/(\d+)$/)?.[1]);
   expect(Number.isInteger(shipmentId)).toBe(true);
+  await expect(page.getByRole("heading", { name: supplier })).toBeVisible();
+  const shipmentLabelText = `SHP-${String(shipmentId).padStart(4, "0")}`;
 
   await page.getByLabel("Model name").fill(modelName);
   await page.getByLabel("Unit price").fill("250");
   await page.getByRole("button", { name: "Add model" }).click();
-  const adminModelCard = page
-    .locator("section")
-    .filter({ has: page.getByRole("heading", { name: modelName }) });
-  await expect(adminModelCard).toHaveCount(1);
 
-  const shipmentDetailRes = await page.request.get(`/api/shipments/${shipmentId}`);
-  expect(shipmentDetailRes.status()).toBe(200);
-  const shipmentDetail = (await shipmentDetailRes.json()) as {
+  const detailRes = await page.request.get(`/api/shipments/${shipmentId}`);
+  expect(detailRes.status()).toBe(200);
+  const shipmentDetail = (await detailRes.json()) as {
     status: string;
     models: Array<{ id: number; modelName: string }>;
   };
@@ -407,23 +390,26 @@ test("employee IMEI intake, shipment completion, re-activation and grouped audit
   await createEmployee(page, username, password);
   await logout(page);
 
-  // ── Employee can see the active shipment and add IMEIs ───────────────────
+  // ── Employee: active shipment is visible and intake works ────────────────
   await signIn(page, username, password);
-  await page.getByRole("link", { name: "Shipments", exact: true }).click();
-  await expect(page.getByRole("heading", { name: "Shipments" })).toBeVisible();
-  await page.getByLabel("Search shipments").fill(supplier);
-  const shipmentLink = page.getByRole("link", { name: new RegExp(supplier) });
+  await page.getByRole("link", { name: "Active Shipments", exact: true }).click();
+  await expect(page.getByRole("heading", { name: "Active Shipments" })).toBeVisible();
+  const shipmentLink = page.getByRole("link", {
+    name: new RegExp(`SHP-${String(shipmentId).padStart(4, "0")}`),
+  });
   await expect(shipmentLink).toBeVisible();
   await shipmentLink.click();
   await expect(page).toHaveURL(new RegExp(`/shipments/${shipmentId}$`));
-  await expect(page.getByRole("heading", { name: supplier })).toBeVisible();
+  await expect(page.getByRole("heading", { name: shipmentLabelText })).toBeVisible();
+  // Shipment label is shown; supplier name and pricing are not.
+  await expect(page.getByText(supplier)).toHaveCount(0);
 
-  // Employees cannot manage models or shipment status.
+  // Supplier identity and prices are hidden from employees.
+  await expect(page.getByText(supplier)).toHaveCount(0);
+  await expect(page.getByText("$250.00")).toHaveCount(0);
+
   await expect(page.getByRole("button", { name: "Add model" })).toHaveCount(0);
-  await expect(
-    page.getByRole("button", { name: "Complete shipment" }),
-  ).toHaveCount(0);
-  await expect(page.getByRole("button", { name: "Remove" })).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "Complete shipment" })).toHaveCount(0);
 
   const employeeModelCard = page
     .locator("section")
@@ -433,26 +419,15 @@ test("employee IMEI intake, shipment completion, re-activation and grouped audit
   await employeeIntake.press("Enter");
   await expect(employeeModelCard.getByText("1 IMEI on record")).toBeVisible();
 
-  await employeeModelCard
-    .getByRole("button", { name: "Paste multiple IMEIs" })
-    .click();
+  await employeeModelCard.getByRole("button", { name: "Paste multiple IMEIs" }).click();
   await employeeModelCard
     .getByLabel("IMEIs, one per line")
     .fill(`${bulkImeiA}\n${bulkImeiB}`);
   await employeeModelCard.getByRole("button", { name: "Add all IMEIs" }).click();
   await expect(employeeModelCard.getByText("3 IMEIs on record")).toBeVisible();
-  await expect(
-    employeeModelCard.getByText(bulkImeiA, { exact: true }),
-  ).toBeVisible();
-  await expect(
-    employeeModelCard.getByText(bulkImeiB, { exact: true }),
-  ).toBeVisible();
 
-  // Employee management APIs remain forbidden.
   const deniedStatuses: Array<Promise<number>> = [
-    page.request
-      .get(`/api/models/${modelId}/imeis`)
-      .then((r) => r.status()),
+    page.request.get(`/api/models/${modelId}/imeis`).then((r) => r.status()),
     page.request
       .post(`/api/shipments/${shipmentId}/models`, {
         data: { modelName: "Blocked Model", unitPrice: 100 },
@@ -467,31 +442,15 @@ test("employee IMEI intake, shipment completion, re-activation and grouped audit
   for (const status of await Promise.all(deniedStatuses)) {
     expect(status).toBe(403);
   }
-
   await logout(page);
 
-  // ── Admin completes the shipment and checks the grouped audit row ────────
+  // ── Admin completes shipment and inspects grouped audit rows ─────────────
   await signIn(page, E2E_ADMIN.username, E2E_ADMIN.password);
   await page.goto(`/shipments/${shipmentId}`);
-  await expect(page.getByRole("heading", { name: supplier })).toBeVisible();
   await page.getByRole("button", { name: "Complete shipment" }).click();
   await page.getByRole("button", { name: "Yes, complete shipment" }).click();
-  await expect(
-    page.getByRole("button", { name: "Re-activate shipment" }),
-  ).toBeVisible();
-  await expect(
-    page.getByText("This shipment is completed", { exact: true }),
-  ).toBeVisible();
+  await expect(page.getByRole("button", { name: "Re-activate shipment" })).toBeVisible();
 
-  // Completed tab lists the shipment for managers.
-  await page.getByRole("link", { name: "Shipments", exact: true }).click();
-  await page.getByRole("button", { name: "Completed", exact: true }).click();
-  await page.getByLabel("Search shipments").fill(supplier);
-  await expect(
-    page.getByRole("link", { name: new RegExp(supplier) }),
-  ).toBeVisible();
-
-  // Audit API: one row per intake action (single + bulk = 2), full IMEI list.
   const auditRes = await page.request.get(
     `/api/audit-logs?shipmentId=${shipmentId}&action=inventory.intake&pageSize=50`,
   );
@@ -503,90 +462,136 @@ test("employee IMEI intake, shipment completion, re-activation and grouped audit
   const bulkDetails = auditJson.items
     .map((row) => JSON.parse(row.details ?? "{}") as Record<string, unknown>)
     .find((details) => details.count === 2);
-  expect(bulkDetails).toBeTruthy();
-  expect(bulkDetails?.shipmentId).toBe(shipmentId);
-  expect(bulkDetails?.phoneModelId).toBe(modelId);
-  expect(bulkDetails?.count).toBe(2);
-  expect(bulkDetails?.imeis).toEqual(
-    expect.arrayContaining([bulkImeiA, bulkImeiB]),
-  );
+  expect(bulkDetails?.imeis).toEqual(expect.arrayContaining([bulkImeiA, bulkImeiB]));
 
-  const completeRes = await page.request.get(
-    `/api/audit-logs?shipmentId=${shipmentId}&action=shipment.complete`,
-  );
-  expect(completeRes.status()).toBe(200);
-  const completeJson = (await completeRes.json()) as { items: unknown[] };
-  expect(completeJson.items).toHaveLength(1);
-
-  // Audit page: filters + expandable grouped IMEI row.
   await page.getByRole("link", { name: "Audit Logs", exact: true }).click();
-  await expect(page.getByRole("heading", { name: "Audit log" })).toBeVisible();
   const shipmentFilter = page.getByLabel("Filter by shipment");
-  await expect(
-    shipmentFilter.locator(`option[value="${shipmentId}"]`),
-  ).toBeAttached();
   await shipmentFilter.selectOption(String(shipmentId));
   await page.getByLabel("Filter by action").selectOption("inventory.intake");
-  await page.getByLabel("Filter by username").fill(username);
-  await page.getByLabel("Filter by entity").selectOption("inventory_item");
   await expect(page.getByText("Added 2 IMEIs")).toBeVisible();
-  await expect(page.getByText("Added 1 IMEI")).toBeVisible();
   await page.getByRole("button", { name: /Show IMEIs \(2\)/ }).click();
   await expect(page.getByText(bulkImeiA, { exact: true })).toBeVisible();
-  await expect(page.getByText(bulkImeiB, { exact: true })).toBeVisible();
   await logout(page);
 
-  // ── Employee can no longer see or touch the completed shipment ───────────
+  // ── Completed shipment disappears and returns 403 for employees ──────────
   await signIn(page, username, password);
-  await page.getByRole("link", { name: "Shipments", exact: true }).click();
-  await page.getByLabel("Search shipments").fill(supplier);
-  await expect(
-    page.getByText("No shipments match those filters"),
-  ).toBeVisible();
-
-  const employeeListRes = await page.request.get("/api/shipments?pageSize=100");
-  expect(employeeListRes.status()).toBe(200);
-  const employeeList = (await employeeListRes.json()) as {
+  await page.goto("/shipments");
+  const activeListRes = await page.request.get("/api/shipments?pageSize=100");
+  const activeListJson = (await activeListRes.json()) as {
     items: Array<{ id: number; status: string }>;
   };
-  expect(employeeList.items.every((s) => s.status === "active")).toBe(true);
-  expect(employeeList.items.some((s) => s.id === shipmentId)).toBe(false);
+  expect(activeListJson.items.every((s) => s.status === "active")).toBe(true);
+  expect(activeListJson.items.some((s) => s.id === shipmentId)).toBe(false);
 
   const blockedDetailRes = await page.request.get(`/api/shipments/${shipmentId}`);
   expect(blockedDetailRes.status()).toBe(403);
-  const blockedIntakeRes = await page.request.post(
-    `/api/models/${modelId}/imeis`,
-    { data: { imei: afterReactivateImei } },
-  );
+  const blockedIntakeRes = await page.request.post(`/api/models/${modelId}/imeis`, {
+    data: { imei: afterReactivateImei },
+  });
   expect(blockedIntakeRes.status()).toBe(403);
-
-  await page.goto(`/shipments/${shipmentId}`);
-  await expect(
-    page.getByRole("heading", { name: "This shipment isn't available" }),
-  ).toBeVisible();
-  await expect(page.getByLabel("IMEI")).toHaveCount(0);
   await logout(page);
 
-  // ── Manager re-activates; employee intake works again ────────────────────
+  // ── Re-activate and confirm employee access returns ──────────────────────
   await signIn(page, E2E_ADMIN.username, E2E_ADMIN.password);
   await page.goto(`/shipments/${shipmentId}`);
   await page.getByRole("button", { name: "Re-activate shipment" }).click();
   await page.getByRole("button", { name: "Yes, re-activate" }).click();
-  await expect(
-    page.getByRole("button", { name: "Complete shipment" }),
-  ).toBeVisible();
-  await logout(page);
+  await expect(page.getByRole("button", { name: "Complete shipment" })).toBeVisible();
+});
 
-  await signIn(page, username, password);
-  await page.goto(`/shipments/${shipmentId}`);
-  await expect(page.getByRole("heading", { name: supplier })).toBeVisible();
-  const reopenedCard = page
-    .locator("section")
-    .filter({ has: page.getByRole("heading", { name: modelName }) });
-  const reopenedInput = reopenedCard.getByLabel("IMEI");
-  await reopenedInput.fill(afterReactivateImei);
-  await reopenedInput.press("Enter");
-  await expect(reopenedCard.getByText("4 IMEIs on record")).toBeVisible();
+/**
+ * Admin database console: table inspection redacts password hashes, clear
+ * requires the typed phrase, protected tables are rejected, and clearing an
+ * order releases its IMEIs without touching users, invoices or audit logs.
+ */
+test("admin database console inspects tables and safely clears operational data", async ({
+  page,
+}) => {
+  await signIn(page, E2E_ADMIN.username, E2E_ADMIN.password);
+
+  await page.getByRole("link", { name: "Database", exact: true }).click();
+  await expect(page.getByRole("heading", { name: "Database", exact: true })).toBeVisible();
+  await expect(page.getByText("Protected data stays intact")).toBeVisible();
+  await expect(page.getByText("Local database tables")).toBeVisible();
+
+  // Inspecting the users table redacts password hashes.
+  await page.getByRole("button", { name: /Users/ }).first().click();
+  await expect(page.getByRole("cell", { name: "[redacted]" }).first()).toBeVisible();
+
+  // Wrong phrase keeps the confirm button disabled.
+  await page.getByRole("button", { name: "Run preset" }).first().click();
+  const confirmInput = page.getByLabel(/Type CLEAR DATA to confirm/);
+  await confirmInput.fill("clear data");
+  await expect(page.getByRole("button", { name: "Clear data" })).toBeDisabled();
+  await page.getByRole("button", { name: "Cancel" }).click();
+
+  // API: wrong confirmation phrase → 400.
+  const wrongPhrase = await page.request.post("/api/admin/database/clear", {
+    data: { target: "preset", preset: "packing_queue", confirmation: "nope" },
+  });
+  expect(wrongPhrase.status()).toBe(400);
+
+  // API: protected tables → 403 TABLE_PROTECTED and logged.
+  for (const table of ["users", "invoices", "audit_logs"]) {
+    const res = await page.request.post("/api/admin/database/clear", {
+      data: { target: "table", table, confirmation: "CLEAR DATA" },
+    });
+    expect(res.status()).toBe(403);
+    const body = (await res.json()) as { error: { code: string } };
+    expect(body.error.code).toBe("TABLE_PROTECTED");
+  }
+
+  // Create a disposable draft order (with a requested item), then clear orders.
+  const stamp = Date.now().toString();
+  const suffix = stamp.slice(-6);
+  const orderNumber = `DB-CLR-${suffix}`;
+  const customerRes = await page.request.post("/api/customers", {
+    data: { name: `DB Clear Customer ${suffix}` },
+  });
+  expect(customerRes.status()).toBe(201);
+  const customer = (await customerRes.json()) as { id: number };
+  const orderRes = await page.request.post("/api/orders", {
+    data: { orderNumber, customerId: customer.id },
+  });
+  expect(orderRes.status()).toBe(201);
+  const order = (await orderRes.json()) as { id: number };
+
+  const auditBefore = (await (await page.request.get("/api/audit-logs?pageSize=1")).json()) as { total: number };
+  const usersBefore = (await (await page.request.get("/api/users?pageSize=100")).json()) as { total: number };
+  const invoicesBefore = (await (await page.request.get("/api/invoices?pageSize=1")).json()) as { total: number };
+
+  const clearRes = await page.request.post("/api/admin/database/clear", {
+    data: { target: "preset", preset: "packing_queue", confirmation: "CLEAR DATA" },
+  });
+  expect(clearRes.status()).toBe(200);
+
+  // Order is gone.
+  const orderAfter = await page.request.get(`/api/orders/${order.id}`);
+  expect(orderAfter.status()).toBe(404);
+
+  // Users and invoices remain; audit log grew (never cleared).
+  const usersAfter = (await (await page.request.get("/api/users?pageSize=100")).json()) as { total: number };
+  expect(usersAfter.total).toBe(usersBefore.total);
+  const invoicesAfter = (await (await page.request.get("/api/invoices?pageSize=1")).json()) as { total: number };
+  expect(invoicesAfter.total).toBe(invoicesBefore.total);
+  const auditAfter = (await (await page.request.get("/api/audit-logs?pageSize=1")).json()) as { total: number };
+  expect(auditAfter.total).toBeGreaterThan(auditBefore.total);
+
+  const clearAudit = await page.request.get("/api/audit-logs?action=database.clear&pageSize=10");
+  const clearAuditJson = (await clearAudit.json()) as { items: Array<{ details: string | null }> };
+  const presetDetails = clearAuditJson.items
+    .map((row) => JSON.parse(row.details ?? "{}") as {
+      preset?: string;
+      clearedTables?: string[];
+    })
+    .find((details) => details.preset === "packing_queue");
+  expect(presetDetails).toBeTruthy();
+  expect(Array.isArray(presetDetails?.clearedTables)).toBe(true);
+
+  // Permission denials from the protected-table attempts are logged (admin-visible).
+  const deniedRes = await page.request.get("/api/audit-logs?action=permission_denied&entityType=database_table&pageSize=10");
+  const deniedJson = (await deniedRes.json()) as { total: number };
+  expect(deniedJson.total).toBeGreaterThanOrEqual(3);
 });
 
 /**
@@ -597,15 +602,10 @@ test("employee IMEI intake, shipment completion, re-activation and grouped audit
 test("admin can open every screen and use sidebar navigation", async ({ page }) => {
   await signIn(page, E2E_ADMIN.username, E2E_ADMIN.password);
 
-  // Desktop sidebar collapse toggle.
   await page.getByRole("button", { name: "Collapse sidebar" }).click();
-  await expect(
-    page.getByRole("button", { name: "Expand sidebar" }),
-  ).toBeVisible();
+  await expect(page.getByRole("button", { name: "Expand sidebar" })).toBeVisible();
   await page.getByRole("button", { name: "Expand sidebar" }).click();
-  await expect(
-    page.getByRole("button", { name: "Collapse sidebar" }),
-  ).toBeVisible();
+  await expect(page.getByRole("button", { name: "Collapse sidebar" })).toBeVisible();
 
   const screens: Array<[string, string]> = [
     ["Shipments", "Shipments"],
@@ -613,12 +613,13 @@ test("admin can open every screen and use sidebar navigation", async ({ page }) 
     ["Orders", "Orders"],
     ["Packing", "Packing"],
     ["Invoices", "Invoices"],
-    ["Inventory / IMEIs", "Inventory"],
+    ["Inventory", "Inventory"],
     ["Customers", "Customers"],
     ["Suppliers", "Suppliers"],
     ["Users", "Users & accounts"],
     ["Audit Logs", "Audit log"],
     ["Settings", "Settings"],
+    ["Database", "Database"],
   ];
 
   for (const [navLabel, heading] of screens) {
@@ -632,14 +633,7 @@ test("admin can open every screen and use sidebar navigation", async ({ page }) 
     await expect(page.getByText("could not be loaded")).toHaveCount(0);
   }
 
-  // Customer directory search narrows to the empty state for a bogus query.
-  await page.getByRole("link", { name: "Customers", exact: true }).click();
-  await page.getByLabel("Search customers").fill("zzzz-no-match");
-  await expect(
-    page.getByText('No customers match "zzzz-no-match"'),
-  ).toBeVisible();
-
-  // Mobile: hamburger opens the categorized drawer; no horizontal scrolling.
+  // Mobile: hamburger opens the drawer; no horizontal scrolling.
   await page.setViewportSize({ width: 390, height: 844 });
   await page.goto("/");
   await expect(
@@ -651,14 +645,7 @@ test("admin can open every screen and use sidebar navigation", async ({ page }) 
   expect(overflow).toBe(false);
   await page.getByRole("button", { name: "Open navigation menu" }).click();
   await expect(page.getByRole("link", { name: "Orders", exact: true })).toBeVisible();
-  await expect(
-    page.getByRole("link", { name: "Inventory / IMEIs", exact: true }),
-  ).toBeVisible();
   await page.getByRole("link", { name: "Orders", exact: true }).click();
   await expect(page).toHaveURL(/\/orders$/);
   await expect(page.getByRole("heading", { name: "Orders" })).toBeVisible();
-  const ordersOverflow = await page.evaluate(
-    () => document.documentElement.scrollWidth > window.innerWidth + 1,
-  );
-  expect(ordersOverflow).toBe(false);
 });

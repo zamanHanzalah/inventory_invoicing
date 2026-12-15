@@ -4,6 +4,7 @@ import {
   Boxes,
   ClipboardList,
   Contact,
+  Database as DatabaseIcon,
   Factory,
   KeyRound,
   LayoutDashboard,
@@ -58,11 +59,14 @@ type NavGroup = {
   id: string;
   label: string;
   icon: LucideIcon;
+  /** Standalone groups render as a single unlabelled item block (with divider). */
+  standalone?: boolean;
   items: NavItem[];
 };
 
 const ALL: UserRole[] = ["admin", "manager", "employee"];
 const MANAGERS: UserRole[] = ["admin", "manager"];
+const ADMINS: UserRole[] = ["admin"];
 
 const DASHBOARD_ITEM: NavItem = {
   to: "/",
@@ -72,7 +76,28 @@ const DASHBOARD_ITEM: NavItem = {
   roles: ALL,
 };
 
-const NAV_GROUPS: NavGroup[] = [
+const EMPLOYEE_GROUPS: NavGroup[] = [
+  {
+    id: "inventory",
+    label: "Inventory",
+    icon: Warehouse,
+    items: [
+      { to: "/shipments", label: "Active Shipments", icon: Boxes, roles: ALL },
+      { to: "/inventory", label: "Inventory Search", icon: PackageSearch, roles: ALL },
+    ],
+  },
+  {
+    id: "packing",
+    label: "Packing",
+    icon: PackageCheck,
+    standalone: true,
+    items: [
+      { to: "/packing", label: "Packing", icon: PackageCheck, roles: ALL },
+    ],
+  },
+];
+
+const MANAGER_GROUPS: NavGroup[] = [
   {
     id: "inventory",
     label: "Inventory",
@@ -80,7 +105,7 @@ const NAV_GROUPS: NavGroup[] = [
     items: [
       { to: "/shipments", label: "Shipments", icon: Boxes, roles: ALL },
       { to: "/models", label: "Phone Models", icon: Smartphone, roles: MANAGERS },
-      { to: "/inventory", label: "Inventory / IMEIs", icon: PackageSearch, roles: ALL },
+      { to: "/inventory", label: "Inventory", icon: PackageSearch, roles: ALL },
     ],
   },
   {
@@ -88,9 +113,9 @@ const NAV_GROUPS: NavGroup[] = [
     label: "Sales",
     icon: ShoppingCart,
     items: [
-      { to: "/orders", label: "Orders", icon: ClipboardList, roles: ALL },
+      { to: "/orders", label: "Orders", icon: ClipboardList, roles: MANAGERS },
       { to: "/packing", label: "Packing", icon: PackageCheck, roles: ALL },
-      { to: "/invoices", label: "Invoices", icon: Receipt, roles: ALL },
+      { to: "/invoices", label: "Invoices", icon: Receipt, roles: MANAGERS },
     ],
   },
   {
@@ -113,6 +138,22 @@ const NAV_GROUPS: NavGroup[] = [
     ],
   },
 ];
+
+const DATABASE_GROUP: NavGroup = {
+  id: "database",
+  label: "Database",
+  icon: DatabaseIcon,
+  standalone: true,
+  items: [
+    { to: "/database", label: "Database", icon: DatabaseIcon, roles: ADMINS },
+  ],
+};
+
+function navGroupsForRole(role: UserRole): NavGroup[] {
+  if (role === "employee") return EMPLOYEE_GROUPS;
+  if (role === "admin") return [...MANAGER_GROUPS, DATABASE_GROUP];
+  return MANAGER_GROUPS;
+}
 
 const SIDEBAR_STORAGE_KEY = "ledger.sidebar.collapsed";
 
@@ -323,6 +364,11 @@ function SidebarContent({
             <div key={group.id}>
               {collapsed ? (
                 <div className="mx-2 mb-2 h-px bg-white/10" aria-hidden="true" />
+              ) : group.standalone ? (
+                <div
+                  className="mx-3 mb-2 h-px bg-white/10"
+                  aria-hidden="true"
+                />
               ) : (
                 <p className="mb-1.5 flex items-center gap-1.5 px-3 font-mono text-[10px] font-semibold uppercase tracking-[0.16em] text-[hsl(40_30%_64%)]">
                   <GroupIcon className="h-3.5 w-3.5" aria-hidden="true" />
@@ -396,10 +442,12 @@ export function AppShell() {
 
   if (!user) return null;
 
-  const visibleGroups = NAV_GROUPS.map((group) => ({
-    ...group,
-    items: group.items.filter((item) => item.roles.includes(user.role)),
-  })).filter((group) => group.items.length > 0);
+  const visibleGroups = navGroupsForRole(user.role)
+    .map((group) => ({
+      ...group,
+      items: group.items.filter((item) => item.roles.includes(user.role)),
+    }))
+    .filter((group) => group.items.length > 0);
 
   const handleLogout = async () => {
     await logout();

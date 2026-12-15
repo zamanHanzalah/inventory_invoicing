@@ -5,6 +5,7 @@ import {
   ClipboardList,
   FileCheck2,
   PackageCheck,
+  PackageSearch,
   Receipt,
   ScanLine,
   Truck,
@@ -14,7 +15,12 @@ import { StatCard } from "@/components/StatCard";
 import { StatusChip } from "@/components/StatusChip";
 import { Skeleton } from "@/components/ui/skeleton";
 import { useAuth } from "@/lib/auth";
-import { useOrders, useShipments, useStats } from "@/lib/queries";
+import {
+  useOrders,
+  usePackingOrders,
+  useShipments,
+  useStats,
+} from "@/lib/queries";
 import {
   formatCount,
   formatDateOnly,
@@ -26,12 +32,24 @@ import {
 export default function Index() {
   const { canManage } = useAuth();
   const { data: stats, isLoading: statsLoading } = useStats();
-  const { data: orders, isLoading: ordersLoading } = useOrders({
-    page: 1,
-    pageSize: 4,
-    sortBy: "createdAt",
-    sortDir: "desc",
-  });
+  const { data: orders, isLoading: ordersLoading } = useOrders(
+    {
+      page: 1,
+      pageSize: 4,
+      sortBy: "createdAt",
+      sortDir: "desc",
+    },
+    canManage,
+  );
+  const { data: packingOrders, isLoading: packingLoading } = usePackingOrders(
+    {
+      page: 1,
+      pageSize: 4,
+      sortBy: "createdAt",
+      sortDir: "asc",
+    },
+    !canManage,
+  );
   const { data: shipments, isLoading: shipmentsLoading } = useShipments({
     page: 1,
     pageSize: 4,
@@ -41,61 +59,98 @@ export default function Index() {
   });
 
   const recentOrders = orders?.items ?? [];
+  const pendingPacking = packingOrders?.items ?? [];
   const recentShipments = shipments?.items ?? [];
-  const openOrders = stats ? stats.orders.draft + stats.orders.packed : 0;
+  const openOrders = stats?.orders
+    ? stats.orders.draft + stats.orders.packed
+    : 0;
 
   const receiveMeta = canManage
     ? stats
       ? `${stats.shipments ?? 0} ${plural(stats.shipments ?? 0, "shipment")}`
       : "—"
-    : shipments
-      ? `${shipments.total} active ${plural(shipments.total, "shipment")}`
+    : stats
+      ? `${stats.activeShipments ?? 0} active ${plural(stats.activeShipments ?? 0, "shipment")}`
       : "—";
 
-  const steps = [
-    {
-      number: "01",
-      title: "Receive",
-      description: canManage
-        ? "Log a shipment, add phone models, scan every IMEI."
-        : "Scan IMEIs into active shipments as stock arrives.",
-      meta: receiveMeta,
-      to: "/shipments",
-      icon: Truck,
-    },
-    {
-      number: "02",
-      title: "Pack",
-      description: "Scan IMEIs into a customer order until it's complete.",
-      meta: stats ? `${openOrders} open ${plural(openOrders, "order")}` : "—",
-      to: "/orders",
-      icon: PackageCheck,
-    },
-    {
-      number: "03",
-      title: "Invoice",
-      description: "Generate the summary and IMEI manifest, then print or PDF.",
-      meta: stats
-        ? `${stats.orders.invoiced} invoiced ${plural(stats.orders.invoiced, "order")}`
-        : "—",
-      to: "/orders",
-      icon: FileCheck2,
-    },
-  ];
+  const steps = canManage
+    ? [
+        {
+          number: "01",
+          title: "Receive",
+          description:
+            "Log a shipment, add phone models, scan every IMEI.",
+          meta: receiveMeta,
+          to: "/shipments",
+          icon: Truck,
+        },
+        {
+          number: "02",
+          title: "Pack",
+          description:
+            "Scan requested IMEIs into draft orders and mark them packed.",
+          meta: stats?.orders
+            ? `${openOrders} open ${plural(openOrders, "order")}`
+            : "—",
+          to: "/packing",
+          icon: PackageCheck,
+        },
+        {
+          number: "03",
+          title: "Invoice",
+          description:
+            "Generate the summary and IMEI manifest, then print or PDF.",
+          meta: stats?.orders
+            ? `${stats.orders.invoiced} invoiced ${plural(stats.orders.invoiced, "order")}`
+            : "—",
+          to: "/orders",
+          icon: FileCheck2,
+        },
+      ]
+    : [
+        {
+          number: "01",
+          title: "Receive",
+          description: "Scan IMEIs into active shipments as stock arrives.",
+          meta: receiveMeta,
+          to: "/shipments",
+          icon: Truck,
+        },
+        {
+          number: "02",
+          title: "Pack",
+          description:
+            "Scan the requested IMEIs into a draft order, then mark it packed.",
+          meta: stats
+            ? `${stats.draftOrders ?? 0} draft ${plural(stats.draftOrders ?? 0, "order")}`
+            : "—",
+          to: "/packing",
+          icon: PackageCheck,
+        },
+        {
+          number: "03",
+          title: "Search stock",
+          description: "Look up IMEIs, models and current stock status.",
+          meta: stats
+            ? `${formatCount(stats.inStock)} ${plural(stats.inStock, "unit")} in stock`
+            : "—",
+          to: "/inventory",
+          icon: PackageSearch,
+        },
+      ];
 
   return (
     <div>
       <PageHeader
         eyebrow="Overview"
-        title="Stock, orders and invoices"
+        title={canManage ? "Stock, orders and invoices" : "My warehouse workspace"}
         description={
           canManage
             ? "Three steps from pallet to invoice: receive the shipment, pack the order by IMEI, then invoice it. Everything is stored locally in SQLite."
-            : "Your workspace: scan IMEIs into active shipments, pack customer orders by IMEI and generate invoices."
+            : "Receive stock into active shipments, pack draft orders by requested IMEI, and search the current inventory."
         }
       />
 
-      {/* Bin cards */}
       <div className="grid gap-4 sm:grid-cols-3">
         {statsLoading || !stats ? (
           <>
@@ -103,7 +158,7 @@ export default function Index() {
             <Skeleton className="h-[148px] rounded-3xl" />
             <Skeleton className="h-[148px] rounded-3xl" />
           </>
-        ) : (
+        ) : canManage ? (
           <>
             <StatCard
               label="Units in stock"
@@ -114,33 +169,49 @@ export default function Index() {
             />
             <StatCard
               label="IMEIs sold"
-              value={formatCount(stats.sold)}
+              value={formatCount(stats.sold ?? 0)}
               hint="Scanned into an order"
               icon={ScanLine}
               tone="amber"
             />
-            {canManage ? (
-              <StatCard
-                label="Invoiced value"
-                value={formatMoney(stats.invoicedValue ?? 0)}
-                hint={`${stats.orders.invoiced} invoiced ${plural(stats.orders.invoiced, "order")}`}
-                icon={Receipt}
-              />
-            ) : (
-              <StatCard
-                label="Open orders"
-                value={formatCount(openOrders)}
-                hint="Draft and packed orders to finish"
-                icon={ClipboardList}
-              />
-            )}
+            <StatCard
+              label="Invoiced value"
+              value={formatMoney(stats.invoicedValue ?? 0)}
+              hint={`${stats.orders?.invoiced ?? 0} invoiced ${plural(
+                stats.orders?.invoiced ?? 0,
+                "order",
+              )}`}
+              icon={Receipt}
+            />
+          </>
+        ) : (
+          <>
+            <StatCard
+              label="Units in stock"
+              value={formatCount(stats.inStock)}
+              hint="Available for packing"
+              icon={Boxes}
+              tone="teal"
+            />
+            <StatCard
+              label="Active shipments"
+              value={formatCount(stats.activeShipments ?? 0)}
+              hint="Open for IMEI intake"
+              icon={Truck}
+              tone="amber"
+            />
+            <StatCard
+              label="Orders to pack"
+              value={formatCount(stats.draftOrders ?? 0)}
+              hint="Draft orders waiting in Packing"
+              icon={ClipboardList}
+            />
           </>
         )}
       </div>
 
-      {/* Pipeline */}
       <section className="mt-8">
-        <p className="eyebrow mb-3">The workflow</p>
+        <p className="eyebrow mb-3">Your workflow</p>
         <div className="grid gap-4 md:grid-cols-3">
           {steps.map((step) => {
             const Icon = step.icon;
@@ -174,39 +245,79 @@ export default function Index() {
         </div>
       </section>
 
-      {/* Recents */}
       <div className="mt-8 grid gap-6 md:grid-cols-2">
         <section>
           <div className="mb-3 flex items-center justify-between">
-            <p className="eyebrow">Recent orders</p>
+            <p className="eyebrow">
+              {canManage ? "Recent orders" : "Draft orders waiting to pack"}
+            </p>
             <Link
-              to="/orders"
+              to={canManage ? "/orders" : "/packing"}
               className="text-[14px] font-medium text-primary underline-offset-4 hover:underline"
             >
-              All orders
+              {canManage ? "All orders" : "Packing queue"}
             </Link>
           </div>
 
-          {ordersLoading ? (
+          {canManage ? (
+            ordersLoading ? (
+              <div className="space-y-2.5">
+                {[0, 1, 2].map((index) => (
+                  <Skeleton key={index} className="h-[74px] rounded-2xl" />
+                ))}
+              </div>
+            ) : recentOrders.length === 0 ? (
+              <p className="rounded-2xl border border-dashed border-border bg-card/60 px-4 py-6 text-[15px] text-muted-foreground">
+                No orders yet — create one from the Orders tab.
+              </p>
+            ) : (
+              <ul className="space-y-2.5">
+                {recentOrders.map((order) => (
+                  <li key={order.id}>
+                    <Link
+                      to={
+                        order.status === "invoiced"
+                          ? `/orders/${order.id}/invoice`
+                          : `/orders/${order.id}`
+                      }
+                      className="flex items-center justify-between gap-3 rounded-2xl border border-border/80 bg-card px-4 py-3 transition-all hover:border-primary/30 hover:shadow-[0_18px_36px_-30px_hsl(173_45%_20%)]"
+                    >
+                      <div className="min-w-0">
+                        <p className="truncate font-mono text-[14px] font-semibold tracking-[0.06em]">
+                          {order.orderNumber}
+                        </p>
+                        <p className="mt-0.5 truncate text-[14px] text-muted-foreground">
+                          {order.customerName} · {order.itemCount}{" "}
+                          {plural(order.itemCount, "unit")}
+                        </p>
+                      </div>
+                      <div className="flex shrink-0 items-center gap-2.5">
+                        <span className="hidden font-mono text-[14px] font-medium tabular-nums sm:block">
+                          {formatMoney(order.total)}
+                        </span>
+                        <StatusChip status={order.status} />
+                      </div>
+                    </Link>
+                  </li>
+                ))}
+              </ul>
+            )
+          ) : packingLoading ? (
             <div className="space-y-2.5">
               {[0, 1, 2].map((index) => (
                 <Skeleton key={index} className="h-[74px] rounded-2xl" />
               ))}
             </div>
-          ) : recentOrders.length === 0 ? (
+          ) : pendingPacking.length === 0 ? (
             <p className="rounded-2xl border border-dashed border-border bg-card/60 px-4 py-6 text-[15px] text-muted-foreground">
-              No orders yet — create one from the Orders tab.
+              Nothing waiting to pack right now.
             </p>
           ) : (
             <ul className="space-y-2.5">
-              {recentOrders.map((order) => (
+              {pendingPacking.map((order) => (
                 <li key={order.id}>
                   <Link
-                    to={
-                      order.status === "invoiced"
-                        ? `/orders/${order.id}/invoice`
-                        : `/orders/${order.id}`
-                    }
+                    to={`/packing/${order.id}`}
                     className="flex items-center justify-between gap-3 rounded-2xl border border-border/80 bg-card px-4 py-3 transition-all hover:border-primary/30 hover:shadow-[0_18px_36px_-30px_hsl(173_45%_20%)]"
                   >
                     <div className="min-w-0">
@@ -214,16 +325,14 @@ export default function Index() {
                         {order.orderNumber}
                       </p>
                       <p className="mt-0.5 truncate text-[14px] text-muted-foreground">
-                        {order.customerName} · {order.itemCount}{" "}
-                        {plural(order.itemCount, "unit")}
+                        {order.customerName} · {order.assignedUnits} of{" "}
+                        {order.plannedUnits}{" "}
+                        {plural(order.plannedUnits, "unit")} scanned
                       </p>
                     </div>
-                    <div className="flex shrink-0 items-center gap-2.5">
-                      <span className="hidden font-mono text-[14px] font-medium tabular-nums sm:block">
-                        {formatMoney(order.total)}
-                      </span>
-                      <StatusChip status={order.status} />
-                    </div>
+                    <span className="shrink-0 rounded-full bg-secondary px-2.5 py-0.5 font-mono text-[11px] uppercase tracking-[0.08em] text-muted-foreground">
+                      Draft
+                    </span>
                   </Link>
                 </li>
               ))}
@@ -233,12 +342,14 @@ export default function Index() {
 
         <section>
           <div className="mb-3 flex items-center justify-between">
-            <p className="eyebrow">Recent shipments</p>
+            <p className="eyebrow">
+              {canManage ? "Recent shipments" : "Active shipments"}
+            </p>
             <Link
               to="/shipments"
               className="text-[14px] font-medium text-primary underline-offset-4 hover:underline"
             >
-              All shipments
+              {canManage ? "All shipments" : "All active shipments"}
             </Link>
           </div>
 
@@ -264,7 +375,7 @@ export default function Index() {
                   >
                     <div className="min-w-0">
                       <p className="truncate font-display text-[16px] font-semibold tracking-tight">
-                        {shipment.supplierName}
+                        {shipment.supplierName ?? shipmentLabel(shipment.id)}
                       </p>
                       <p className="mt-0.5 truncate font-mono text-[11px] uppercase tracking-[0.1em] text-muted-foreground">
                         {shipmentLabel(shipment.id)} ·{" "}

@@ -1,4 +1,4 @@
-import { asc, eq } from "drizzle-orm";
+import { asc, eq, sql } from "drizzle-orm";
 import { db } from "../db/client";
 import {
   customers,
@@ -46,6 +46,11 @@ export function buildOrderDetail(orderId: number) {
       modelName: phoneModels.modelName,
       quantity: orderItems.quantity,
       unitPrice: orderItems.unitPrice,
+      assignedQuantity: sql<number>`(
+        select count(*) from inventory_items ii
+        where ii.order_id = ${orderItems.orderId}
+          and ii.phone_model_id = ${orderItems.phoneModelId}
+      )`,
     })
     .from(orderItems)
     .innerJoin(phoneModels, eq(phoneModels.id, orderItems.phoneModelId))
@@ -53,10 +58,15 @@ export function buildOrderDetail(orderId: number) {
     .orderBy(asc(phoneModels.modelName), asc(orderItems.id))
     .all();
 
-  const lines = lineRows.map((line) => ({
-    ...line,
-    lineTotal: round2(line.quantity * line.unitPrice),
-  }));
+  const lines = lineRows.map((line) => {
+    const assignedQuantity = Number(line.assignedQuantity ?? 0);
+    return {
+      ...line,
+      assignedQuantity,
+      remainingQuantity: Math.max(0, line.quantity - assignedQuantity),
+      lineTotal: round2(line.quantity * line.unitPrice),
+    };
+  });
 
   const units = db
     .select({
@@ -78,6 +88,10 @@ export function buildOrderDetail(orderId: number) {
   const grandTotal = round2(
     lines.reduce((sum, line) => sum + line.quantity * line.unitPrice, 0),
   );
+  const assignedUnits = units.length;
+  const isFullyPacked =
+    lines.length > 0 &&
+    lines.every((line) => line.assignedQuantity === line.quantity);
 
   return {
     ...order,
@@ -85,6 +99,8 @@ export function buildOrderDetail(orderId: number) {
     lines,
     units,
     totalUnits,
+    assignedUnits,
+    isFullyPacked,
     grandTotal,
   };
 }

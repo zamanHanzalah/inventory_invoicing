@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { Link, useNavigate, useParams } from "react-router-dom";
-import { FileCheck2, Loader2, Lock, PackageCheck } from "lucide-react";
+import { ChevronLeft, ClipboardList, Loader2, Lock, PackageCheck } from "lucide-react";
 import { toast } from "sonner";
 import { PageHeader } from "@/components/PageHeader";
 import { ScannerPanel } from "@/components/orders/ScannerPanel";
@@ -14,23 +14,23 @@ import {
   TooltipTrigger,
 } from "@/components/ui/tooltip";
 import { ApiError } from "@/lib/api";
+import { useAuth } from "@/lib/auth";
 import {
-  useInvoiceOrder,
-  useOrder,
   usePackOrder,
+  usePackingOrder,
   useUnscanImei,
 } from "@/lib/queries";
-import { formatDateTime, formatMoney } from "@/lib/format";
+import { formatDateTime, formatMoney, plural } from "@/lib/format";
 
 export default function OrderPacking() {
   const params = useParams();
   const navigate = useNavigate();
+  const { canManage } = useAuth();
   const orderId = Number(params.id);
   const validId = Number.isFinite(orderId) ? orderId : null;
 
-  const { data: order, isLoading, isError } = useOrder(validId);
+  const { data: order, isLoading, isError, error } = usePackingOrder(validId);
   const packOrder = usePackOrder(validId ?? 0);
-  const invoiceOrder = useInvoiceOrder(validId ?? 0);
   const unscan = useUnscanImei(validId ?? 0);
   const [removingId, setRemovingId] = useState<number | null>(null);
 
@@ -47,36 +47,51 @@ export default function OrderPacking() {
   }
 
   if (isError || !order) {
+    const forbidden = error instanceof ApiError && error.status === 403;
     return (
-      <div className="panel p-6 text-sm text-destructive">
-        That order could not be found.
+      <div className="panel mx-auto max-w-lg p-8 text-center">
+        <span className="mx-auto grid h-14 w-14 place-items-center rounded-2xl bg-destructive/10 text-destructive">
+          <Lock className="h-7 w-7" />
+        </span>
+        <p className="eyebrow mt-5">Packing</p>
+        <h1 className="mt-1.5 font-display text-2xl font-semibold tracking-tight">
+          {forbidden ? "This order is not open for packing" : "Order unavailable"}
+        </h1>
+        <p className="mt-2 text-[15px] leading-relaxed text-muted-foreground">
+          {forbidden
+            ? "Employees only work on draft orders. Packed or invoiced orders are handled by an admin or manager."
+            : error instanceof ApiError
+              ? error.message
+              : "That order could not be found in the packing queue."}
+        </p>
+        <Button asChild className="mt-6 h-11 rounded-2xl px-5">
+          <Link to="/packing">
+            <ChevronLeft className="mr-1.5 h-4 w-4" />
+            Back to packing queue
+          </Link>
+        </Button>
       </div>
     );
   }
 
-  const locked = order.status === "invoiced";
+  const isDraft = order.status === "draft";
+  const showPrices = canManage && order.grandTotal !== null;
+  const missingUnits = Math.max(0, order.plannedUnits - order.assignedUnits);
+  const hasRequestedItems = order.lines.length > 0;
 
   const handlePack = async () => {
     try {
       await packOrder.mutateAsync();
-      toast.success("Order marked as packed — ready to invoice.");
-    } catch (error) {
+      if (canManage) {
+        toast.success("Order marked as packed — ready to invoice in Orders.");
+        navigate(`/orders/${order.id}`);
+      } else {
+        toast.success("Order marked as packed.");
+        navigate("/packing");
+      }
+    } catch (err) {
       toast.error(
-        error instanceof ApiError ? error.message : "Could not pack the order.",
-      );
-    }
-  };
-
-  const handleInvoice = async () => {
-    try {
-      await invoiceOrder.mutateAsync();
-      toast.success("Invoice generated. The order is now locked.");
-      navigate(`/orders/${order.id}/invoice`);
-    } catch (error) {
-      toast.error(
-        error instanceof ApiError
-          ? error.message
-          : "Could not generate the invoice.",
+        err instanceof ApiError ? err.message : "Could not pack the order.",
       );
     }
   };
@@ -86,10 +101,10 @@ export default function OrderPacking() {
     try {
       await unscan.mutateAsync(unitId);
       toast.success("IMEI removed and returned to stock.");
-    } catch (error) {
+    } catch (err) {
       toast.error(
-        error instanceof ApiError
-          ? error.message
+        err instanceof ApiError
+          ? err.message
           : "Could not remove that IMEI.",
       );
     } finally {
@@ -97,32 +112,42 @@ export default function OrderPacking() {
     }
   };
 
+  const packDisabledReason = !hasRequestedItems
+    ? "This order has no requested items yet. Ask an admin or manager to add them."
+    : missingUnits > 0
+      ? `Scan ${missingUnits} more requested ${plural(missingUnits, "unit")} before marking this order as packed.`
+      : null;
+
   return (
     <div>
       <PageHeader
-        back={{ to: "/orders", label: "All orders" }}
+        back={{ to: "/packing", label: "Packing queue" }}
         eyebrow={`Pack order · created ${formatDateTime(order.createdAt)}`}
         title={order.orderNumber}
         description={
           <>
-            <span className="font-medium text-foreground">{order.customerName}</span>
-            {[
-              order.customerContactPerson &&
-              order.customerContactPerson !== order.customerName
-                ? order.customerContactPerson
-                : null,
-              order.customerPhone,
-              order.customerEmail,
-            ]
-              .filter(Boolean)
-              .map((detail) => ` · ${detail}`)
-              .join("")}
+            <span className="font-medium text-foreground">
+              {order.customerName}
+            </span>
+            {canManage
+              ? [
+                  order.customerContactPerson &&
+                  order.customerContactPerson !== order.customerName
+                    ? order.customerContactPerson
+                    : null,
+                  order.customerPhone,
+                  order.customerEmail,
+                ]
+                  .filter(Boolean)
+                  .map((detail) => ` · ${detail}`)
+                  .join("")
+              : null}
           </>
         }
         actions={<StatusChip status={order.status} />}
       />
 
-      {locked ? (
+      {!isDraft ? (
         <div className="mb-5 flex flex-col gap-3 rounded-3xl border border-primary/25 bg-primary/8 p-4 sm:flex-row sm:items-center sm:justify-between">
           <div className="flex items-start gap-3">
             <span className="grid h-10 w-10 shrink-0 place-items-center rounded-2xl bg-primary text-primary-foreground">
@@ -130,61 +155,76 @@ export default function OrderPacking() {
             </span>
             <div>
               <p className="font-display text-base font-semibold tracking-tight">
-                This order has been invoiced
+                This order is {order.status}
               </p>
               <p className="mt-0.5 text-[13px] leading-relaxed text-muted-foreground">
-                It is locked — no IMEIs can be added or removed.
-                {order.invoiceNumber
-                  ? ` Invoice ${order.invoiceNumber} is ready to print.`
-                  : " The invoice is ready to print."}
+                Packing is complete and this order has left the packing queue.
+                {canManage
+                  ? " Open order management to review it or handle invoicing."
+                  : " An admin or manager will take it from here."}
               </p>
             </div>
           </div>
-          <Button asChild className="h-11 shrink-0 rounded-2xl px-5">
-            <Link to={`/orders/${order.id}/invoice`}>
-              <FileCheck2 className="mr-1.5 h-4 w-4" />
-              View invoice
-            </Link>
-          </Button>
+          {canManage ? (
+            <Button asChild className="h-11 shrink-0 rounded-2xl px-5">
+              <Link to={`/orders/${order.id}`}>
+                <ClipboardList className="mr-1.5 h-4 w-4" />
+                Open order management
+              </Link>
+            </Button>
+          ) : null}
         </div>
       ) : null}
 
       <div className="grid gap-4 lg:grid-cols-[minmax(0,1fr)_380px] lg:items-start">
         <div className="space-y-4">
-          <ScannerPanel orderId={order.id} locked={locked} />
+          <ScannerPanel orderId={order.id} locked={!isDraft} />
 
-          <div className="grid gap-3 sm:grid-cols-2">
+          <div
+            className={`grid gap-3 ${
+              showPrices ? "sm:grid-cols-3" : "sm:grid-cols-2"
+            }`}
+          >
+            <div className="rounded-2xl border border-border/80 bg-card px-4 py-3">
+              <p className="eyebrow">Requested units</p>
+              <p className="mt-1 font-mono text-2xl font-semibold leading-none">
+                {order.plannedUnits}
+              </p>
+            </div>
             <div className="rounded-2xl border border-border/80 bg-card px-4 py-3">
               <p className="eyebrow">Units scanned</p>
               <p className="mt-1 font-mono text-2xl font-semibold leading-none">
-                {order.totalUnits}
+                {order.assignedUnits}
               </p>
             </div>
-            <div className="rounded-2xl border border-border/80 bg-card px-4 py-3">
-              <p className="eyebrow">Running total</p>
-              <p className="mt-1 font-mono text-2xl font-semibold leading-none">
-                {formatMoney(order.grandTotal)}
-              </p>
-            </div>
+            {showPrices ? (
+              <div className="rounded-2xl border border-border/80 bg-card px-4 py-3">
+                <p className="eyebrow">Order total</p>
+                <p className="mt-1 font-mono text-2xl font-semibold leading-none">
+                  {formatMoney(order.grandTotal ?? 0)}
+                </p>
+              </div>
+            ) : null}
           </div>
         </div>
 
         <div className="space-y-4 lg:sticky lg:top-24">
           <PackedList
             order={order}
-            locked={locked}
+            locked={!isDraft}
             removingId={removingId}
-            onRemove={handleRemove}
+            onRemove={(unitId) => void handleRemove(unitId)}
+            showPrices={Boolean(showPrices)}
           />
 
-          {order.status === "draft" ? (
+          {isDraft ? (
             <Tooltip>
               <TooltipTrigger asChild>
                 <span className="block">
                   <Button
                     type="button"
-                    onClick={handlePack}
-                    disabled={order.totalUnits === 0 || packOrder.isPending}
+                    onClick={() => void handlePack()}
+                    disabled={!order.isFullyPacked || packOrder.isPending}
                     className="h-12 w-full rounded-2xl text-base font-medium"
                   >
                     {packOrder.isPending ? (
@@ -196,28 +236,16 @@ export default function OrderPacking() {
                   </Button>
                 </span>
               </TooltipTrigger>
-              {order.totalUnits === 0 ? (
-                <TooltipContent>
-                  Scan at least one IMEI before marking this order as packed.
-                </TooltipContent>
+              {packDisabledReason ? (
+                <TooltipContent>{packDisabledReason}</TooltipContent>
               ) : null}
             </Tooltip>
           ) : null}
 
-          {order.status === "packed" ? (
-            <Button
-              type="button"
-              onClick={handleInvoice}
-              disabled={invoiceOrder.isPending}
-              className="h-12 w-full rounded-2xl bg-accent text-base font-medium text-accent-foreground hover:bg-[hsl(36_80%_50%)]"
-            >
-              {invoiceOrder.isPending ? (
-                <Loader2 className="mr-2 h-4 w-4 animate-spin" />
-              ) : (
-                <FileCheck2 className="mr-2 h-4 w-4" />
-              )}
-              Generate invoice
-            </Button>
+          {isDraft && packDisabledReason ? (
+            <p className="rounded-2xl border border-border/80 bg-secondary/30 px-3.5 py-2.5 text-center text-[13px] leading-relaxed text-muted-foreground">
+              {packDisabledReason}
+            </p>
           ) : null}
         </div>
       </div>

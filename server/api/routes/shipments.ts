@@ -79,8 +79,15 @@ shipmentsRouter.get("/shipments", (req, res) => {
       : undefined;
 
   const filters = combine([
-    textMatch(list.q, [suppliers.name, shipments.notes, shipments.shipmentDate]),
-    supplierId ? eq(shipments.supplierId, supplierId) : undefined,
+    textMatch(
+      list.q,
+      isManager
+        ? [suppliers.name, shipments.notes, shipments.shipmentDate]
+        : [shipments.notes, shipments.shipmentDate, sql`('SHP-' || printf('%04d', ${shipments.id}))`],
+    ),
+    // Supplier filtering and sorting are manager-only: employees never learn
+    // supplier identity through search side channels.
+    isManager && supplierId ? eq(shipments.supplierId, supplierId) : undefined,
     dateRangeFilter(shipments.shipmentDate, list),
     // Employees can only ever see active shipments, whatever they ask for.
     isManager
@@ -93,9 +100,9 @@ shipmentsRouter.get("/shipments", (req, res) => {
   const sort = resolveSort(
     {
       shipmentDate: shipments.shipmentDate,
-      supplier: suppliers.name,
       id: shipments.id,
       status: shipments.status,
+      ...(isManager ? { supplier: suppliers.name } : {}),
     },
     req,
     "shipmentDate",
@@ -124,7 +131,12 @@ shipmentsRouter.get("/shipments", (req, res) => {
 
   res.json(
     paged(
-      rows.map((row) => mapShipmentRow(row)),
+      rows.map((row) => ({
+        ...mapShipmentRow(row),
+        // Employees only get shipment identity and counts, never supplier data.
+        supplierId: isManager ? row.supplierId : null,
+        supplierName: isManager ? row.supplierName : null,
+      })),
       Number(totalRow?.count ?? 0),
       list,
     ),
@@ -247,12 +259,16 @@ shipmentsRouter.get("/shipments/:id", (req, res) => {
 
   res.json({
     ...shipment,
-    // Supplier contact details are manager-only; employees only need the name.
+    // Supplier details are manager-only; employees only need stock counts/models.
+    supplierId: isManager ? shipment.supplierId : null,
+    supplierName: isManager ? shipment.supplierName : null,
     supplierContactPerson: isManager ? shipment.supplierContactPerson : null,
     supplierPhone: isManager ? shipment.supplierPhone : null,
     supplierEmail: isManager ? shipment.supplierEmail : null,
     models: models.map((model) => ({
       ...model,
+      // Employees can scan stock without seeing selling prices.
+      unitPrice: isManager ? model.unitPrice : null,
       total: Number(model.total),
       inStock: Number(model.inStock),
       sold: Number(model.sold),

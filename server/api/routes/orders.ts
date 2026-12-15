@@ -1,5 +1,5 @@
 import { Router } from "express";
-import { and, asc, desc, eq, inArray, like, sql } from "drizzle-orm";
+import { and, asc, desc, eq, like, sql } from "drizzle-orm";
 import { db } from "../../db/client";
 import {
   customers,
@@ -13,9 +13,9 @@ import {
   MESSAGES,
   ORDER_STATUSES,
   createOrderInputSchema,
-  normalizeImei,
-  scanBatchInputSchema,
-  scanImeiInputSchema,
+  orderCustomerUpdateInputSchema,
+  orderItemInputSchema,
+  orderItemUpdateInputSchema,
   todayIsoDate,
 } from "../../../src/lib/validation";
 import {
@@ -25,10 +25,9 @@ import {
   parseBody,
   parseId,
 } from "../errors";
-import { buildInvoicePayload, buildOrderDetail, round2 } from "../orderData";
+import { buildOrderDetail } from "../orderData";
 import { logAudit } from "../audit";
-import { currentUser, requireAuth } from "../middleware/auth";
-import { nextInvoiceNumber } from "../../db/invoiceNumber";
+import { currentUser, requireAuth, requireManager } from "../middleware/auth";
 import {
   combine,
   dateRangeFilter,
@@ -43,8 +42,8 @@ import {
 
 export const ordersRouter = Router();
 
-// Every signed-in role can work with orders (employees pack and invoice them).
-ordersRouter.use("/orders", requireAuth);
+// Orders management is admin/manager only. Employees use /packing/orders.
+ordersRouter.use("/orders", requireAuth, requireManager);
 
 ordersRouter.get("/orders", (req, res) => {
   const list = parseListQuery(req);
@@ -59,11 +58,9 @@ ordersRouter.get("/orders", (req, res) => {
       customers.phone,
       customers.email,
     ]),
-    statusRaw === "open"
-      ? inArray(orders.status, ["draft", "packed"])
-      : statusRaw && (ORDER_STATUSES as readonly string[]).includes(statusRaw)
-        ? eq(orders.status, statusRaw)
-        : undefined,
+    statusRaw && (ORDER_STATUSES as readonly string[]).includes(statusRaw)
+      ? eq(orders.status, statusRaw)
+      : undefined,
     customerId ? eq(orders.customerId, customerId) : undefined,
     dateRangeFilter(orders.createdAt, list),
   ]);
@@ -121,7 +118,7 @@ ordersRouter.get("/orders", (req, res) => {
     invoiceNumber: row.invoiceNumber ?? null,
     itemCount: Number(row.itemCount),
     imeiCount: Number(row.imeiCount),
-    total: round2(Number(row.total)),
+    total: Math.round((Number(row.total) + Number.EPSILON) * 100) / 100,
   }));
 
   res.json(paged(items, Number(totalRow?.count ?? 0), list));
@@ -204,447 +201,305 @@ ordersRouter.get("/orders/:id", (req, res) => {
   res.json(detail);
 });
 
-ordersRouter.post("/orders/:id/scan", (req, res) => {
+ordersRouter.patch("/orders/:id", (req, res) => {
   const actor = currentUser(req);
-  const orderId = parseId(req.params.id, "order id");
-  const body = parseBody(scanImeiInputSchema, req.body);
-  const imei = normalizeImei(body.imei);
+  const id = parseId(req.params.id, "order id");
+  const input = parseBody(orderCustomerUpdateInputSchema, req.body);
 
-  let scannedItemId = 0;
-  let orderNumber = "";
-
-  db.transaction((tx) => {
-    const order = tx.select().from(orders).where(eq(orders.id, orderId)).get();
-    if (!order) throw notFound(MESSAGES.orderNotFound, "ORDER_NOT_FOUND");
-    if (order.status === "invoiced") {
-      throw conflict(MESSAGES.orderLocked, "ORDER_LOCKED");
-    }
-    orderNumber = order.orderNumber;
-
-    if (!/^\d{15}$/.test(imei)) {
-      throw badRequest(MESSAGES.imeiFormat, "imei");
-    }
-
-    const item = tx
-      .select()
-      .from(inventoryItems)
-      .where(eq(inventoryItems.imei, imei))
-      .get();
-
-    if (!item) {
-      throw notFound(MESSAGES.imeiNotFound, "IMEI_NOT_FOUND");
-    }
-    if (item.orderId === orderId) {
-      throw conflict(MESSAGES.imeiAlreadyInOrder, "IMEI_IN_ORDER", "imei");
-    }
-    if (item.status === "sold" || item.orderId !== null) {
-      throw conflict(MESSAGES.imeiSold, "IMEI_SOLD", "imei");
-    }
-
-    const model = tx
-      .select({
-        id: phoneModels.id,
-        unitPrice: phoneModels.unitPrice,
-      })
-      .from(phoneModels)
-      .where(eq(phoneModels.id, item.phoneModelId))
-      .get();
-    if (!model) throw badRequest(MESSAGES.modelNotFound, "phoneModelId");
-
-    const nowIso = new Date().toISOString();
-
-    tx.update(inventoryItems)
-      .set({ status: "sold", soldAt: nowIso, orderId })
-      .where(
-        and(
-          eq(inventoryItems.id, item.id),
-          eq(inventoryItems.status, "in_stock"),
-        ),
-      )
-      .run();
-
-    const existingLine = tx
-      .select()
-      .from(orderItems)
-      .where(
-        and(
-          eq(orderItems.orderId, orderId),
-          eq(orderItems.phoneModelId, item.phoneModelId),
-        ),
-      )
-      .get();
-
-    if (existingLine) {
-      tx.update(orderItems)
-        .set({ quantity: existingLine.quantity + 1 })
-        .where(eq(orderItems.id, existingLine.id))
-        .run();
-    } else {
-      tx.insert(orderItems)
-        .values({
-          orderId,
-          phoneModelId: item.phoneModelId,
-          quantity: 1,
-          // Snapshot the price at the moment the model first enters the order.
-          unitPrice: model.unitPrice,
-        })
-        .run();
-    }
-
-    scannedItemId = item.id;
-  });
-
-  logAudit({
-    userId: actor.id,
-    action: "inventory.status_change",
-    entityType: "inventory_item",
-    entityId: scannedItemId,
-    details: {
-      imei,
-      from: "in_stock",
-      to: "sold",
-      orderId,
-      orderNumber,
-    },
-  });
-
-  res.json(buildOrderDetail(orderId));
-});
-
-ordersRouter.post("/orders/:id/scan-batch", (req, res) => {
-  const actor = currentUser(req);
-  const orderId = parseId(req.params.id, "order id");
-  const body = parseBody(scanBatchInputSchema, req.body);
-
-  type BatchOutcome = {
-    input: string;
-    imei: string;
-    ok: boolean;
-    message?: string;
-    inventoryItemId?: number;
-  };
-  const outcomes: BatchOutcome[] = [];
-  let orderNumber = "";
-
-  db.transaction((tx) => {
-    const order = tx.select().from(orders).where(eq(orders.id, orderId)).get();
-    if (!order) throw notFound(MESSAGES.orderNotFound, "ORDER_NOT_FOUND");
-    if (order.status === "invoiced") {
-      throw conflict(MESSAGES.orderLocked, "ORDER_LOCKED");
-    }
-    orderNumber = order.orderNumber;
-    const nowIso = new Date().toISOString();
-    const seenInBatch = new Set<number>();
-
-    for (const rawValue of body.imeis) {
-      const raw = String(rawValue ?? "");
-      const imei = normalizeImei(raw);
-
-      if (!/^\d{15}$/.test(imei)) {
-        outcomes.push({ input: raw, imei, ok: false, message: MESSAGES.imeiFormat });
-        continue;
-      }
-
-      const item = tx
-        .select()
-        .from(inventoryItems)
-        .where(eq(inventoryItems.imei, imei))
-        .get();
-
-      if (!item) {
-        outcomes.push({ input: raw, imei, ok: false, message: MESSAGES.imeiNotFound });
-        continue;
-      }
-      if (item.orderId === orderId || seenInBatch.has(item.id)) {
-        outcomes.push({
-          input: raw,
-          imei,
-          ok: false,
-          message: MESSAGES.imeiAlreadyInOrder,
-        });
-        continue;
-      }
-      if (item.status === "sold" || item.orderId !== null) {
-        outcomes.push({ input: raw, imei, ok: false, message: MESSAGES.imeiSold });
-        continue;
-      }
-
-      const model = tx
-        .select({ id: phoneModels.id, unitPrice: phoneModels.unitPrice })
-        .from(phoneModels)
-        .where(eq(phoneModels.id, item.phoneModelId))
-        .get();
-      if (!model) {
-        outcomes.push({ input: raw, imei, ok: false, message: MESSAGES.modelNotFound });
-        continue;
-      }
-
-      tx.update(inventoryItems)
-        .set({ status: "sold", soldAt: nowIso, orderId })
-        .where(
-          and(
-            eq(inventoryItems.id, item.id),
-            eq(inventoryItems.status, "in_stock"),
-          ),
-        )
-        .run();
-
-      const existingLine = tx
-        .select()
-        .from(orderItems)
-        .where(
-          and(
-            eq(orderItems.orderId, orderId),
-            eq(orderItems.phoneModelId, item.phoneModelId),
-          ),
-        )
-        .get();
-
-      if (existingLine) {
-        tx.update(orderItems)
-          .set({ quantity: existingLine.quantity + 1 })
-          .where(eq(orderItems.id, existingLine.id))
-          .run();
-      } else {
-        tx.insert(orderItems)
-          .values({
-            orderId,
-            phoneModelId: item.phoneModelId,
-            quantity: 1,
-            unitPrice: model.unitPrice,
-          })
-          .run();
-      }
-
-      seenInBatch.add(item.id);
-      outcomes.push({ input: raw, imei, ok: true, inventoryItemId: item.id });
-    }
-  });
-
-  const addedEntries = outcomes.filter((entry) => entry.ok);
-  for (const entry of addedEntries) {
-    logAudit({
-      userId: actor.id,
-      action: "inventory.status_change",
-      entityType: "inventory_item",
-      entityId: entry.inventoryItemId,
-      details: {
-        imei: entry.imei,
-        from: "in_stock",
-        to: "sold",
-        orderId,
-        orderNumber,
-        batch: true,
-      },
-    });
+  const order = db.select().from(orders).where(eq(orders.id, id)).get();
+  if (!order) throw notFound(MESSAGES.orderNotFound, "ORDER_NOT_FOUND");
+  if (order.status === "invoiced") {
+    throw conflict(MESSAGES.orderLocked, "ORDER_LOCKED");
   }
+  if (order.status !== "draft") {
+    throw conflict(MESSAGES.orderEditDraft, "ORDER_NOT_DRAFT");
+  }
+  const assigned = db
+    .select({ count: sql<number>`count(*)` })
+    .from(inventoryItems)
+    .where(eq(inventoryItems.orderId, id))
+    .get();
+  if (Number(assigned?.count ?? 0) > 0) {
+    throw conflict(
+      "This order already has scanned IMEIs. Release them before changing the customer.",
+      "ORDER_HAS_UNITS",
+    );
+  }
+
+  const customer = db
+    .select({ id: customers.id, name: customers.name })
+    .from(customers)
+    .where(eq(customers.id, input.customerId))
+    .get();
+  if (!customer) {
+    throw badRequest("Select an existing customer.", "customerId");
+  }
+
+  db.update(orders)
+    .set({ customerId: customer.id })
+    .where(eq(orders.id, id))
+    .run();
+
   logAudit({
     userId: actor.id,
-    action: "order.scan_batch",
+    action: "order.update",
     entityType: "order",
-    entityId: orderId,
+    entityId: id,
     details: {
-      orderNumber,
-      attempted: outcomes.length,
-      added: addedEntries.length,
-      rejected: outcomes.length - addedEntries.length,
+      orderNumber: order.orderNumber,
+      fromCustomerId: order.customerId,
+      toCustomerId: customer.id,
+      customerName: customer.name,
     },
   });
 
-  res.json({
-    added: addedEntries.length,
-    rejected: outcomes.length - addedEntries.length,
-    results: outcomes.map((entry) => ({
-      input: entry.input,
-      imei: entry.imei,
-      ok: entry.ok,
-      message: entry.message,
-    })),
-  });
+  res.json(buildOrderDetail(id));
 });
 
-ordersRouter.delete("/orders/:id/items/:inventoryItemId", (req, res) => {
+ordersRouter.delete("/orders/:id", (req, res) => {
   const actor = currentUser(req);
-  const orderId = parseId(req.params.id, "order id");
-  const inventoryItemId = parseId(req.params.inventoryItemId, "inventory item id");
+  const id = parseId(req.params.id, "order id");
 
-  let removedImei = "";
-  let orderNumber = "";
+  const order = db.select().from(orders).where(eq(orders.id, id)).get();
+  if (!order) throw notFound(MESSAGES.orderNotFound, "ORDER_NOT_FOUND");
+  if (order.status === "invoiced") {
+    throw conflict(MESSAGES.orderLocked, "ORDER_LOCKED");
+  }
 
+  let releasedUnits = 0;
   db.transaction((tx) => {
-    const order = tx.select().from(orders).where(eq(orders.id, orderId)).get();
-    if (!order) throw notFound(MESSAGES.orderNotFound, "ORDER_NOT_FOUND");
-    if (order.status === "invoiced") {
-      throw conflict(MESSAGES.orderLocked, "ORDER_LOCKED");
-    }
-    orderNumber = order.orderNumber;
-
-    const item = tx
-      .select()
+    const assigned = tx
+      .select({ count: sql<number>`count(*)` })
       .from(inventoryItems)
-      .where(eq(inventoryItems.id, inventoryItemId))
+      .where(eq(inventoryItems.orderId, id))
       .get();
-
-    if (!item || item.orderId !== orderId) {
-      throw notFound(
-        "That IMEI is not part of this order.",
-        "ITEM_NOT_IN_ORDER",
-      );
-    }
-    removedImei = item.imei;
+    releasedUnits = Number(assigned?.count ?? 0);
 
     tx.update(inventoryItems)
       .set({ status: "in_stock", soldAt: null, orderId: null })
-      .where(eq(inventoryItems.id, item.id))
+      .where(eq(inventoryItems.orderId, id))
       .run();
-
-    const line = tx
-      .select()
-      .from(orderItems)
-      .where(
-        and(
-          eq(orderItems.orderId, orderId),
-          eq(orderItems.phoneModelId, item.phoneModelId),
-        ),
-      )
-      .get();
-
-    if (line) {
-      if (line.quantity <= 1) {
-        tx.delete(orderItems).where(eq(orderItems.id, line.id)).run();
-      } else {
-        tx.update(orderItems)
-          .set({ quantity: line.quantity - 1 })
-          .where(eq(orderItems.id, line.id))
-          .run();
-      }
-    }
+    tx.delete(orderItems).where(eq(orderItems.orderId, id)).run();
+    tx.delete(orders).where(eq(orders.id, id)).run();
   });
 
   logAudit({
     userId: actor.id,
-    action: "inventory.status_change",
-    entityType: "inventory_item",
-    entityId: inventoryItemId,
+    action: "order.delete",
+    entityType: "order",
+    entityId: id,
     details: {
-      imei: removedImei,
-      from: "sold",
-      to: "in_stock",
+      orderNumber: order.orderNumber,
+      customerId: order.customerId,
+      releasedUnits,
+    },
+  });
+
+  res.json({ ok: true, releasedUnits });
+});
+
+ordersRouter.post("/orders/:id/items", (req, res) => {
+  const actor = currentUser(req);
+  const orderId = parseId(req.params.id, "order id");
+  const input = parseBody(orderItemInputSchema, req.body);
+
+  const order = db.select().from(orders).where(eq(orders.id, orderId)).get();
+  if (!order) throw notFound(MESSAGES.orderNotFound, "ORDER_NOT_FOUND");
+  if (order.status === "invoiced") {
+    throw conflict(MESSAGES.orderLocked, "ORDER_LOCKED");
+  }
+  if (order.status !== "draft") {
+    throw conflict(MESSAGES.orderPlanLocked, "ORDER_NOT_DRAFT");
+  }
+
+  const model = db
+    .select({ id: phoneModels.id, modelName: phoneModels.modelName })
+    .from(phoneModels)
+    .where(eq(phoneModels.id, input.phoneModelId))
+    .get();
+  if (!model) {
+    throw badRequest(MESSAGES.modelNotFound, "phoneModelId");
+  }
+
+  const duplicate = db
+    .select({ id: orderItems.id })
+    .from(orderItems)
+    .where(
+      and(
+        eq(orderItems.orderId, orderId),
+        eq(orderItems.phoneModelId, model.id),
+      ),
+    )
+    .get();
+  if (duplicate) {
+    throw conflict(MESSAGES.orderItemDuplicate, "ORDER_ITEM_DUPLICATE", "phoneModelId");
+  }
+
+  const created = db
+    .insert(orderItems)
+    .values({
       orderId,
-      orderNumber,
+      phoneModelId: model.id,
+      quantity: input.quantity,
+      unitPrice: input.unitPrice,
+    })
+    .returning()
+    .get();
+
+  logAudit({
+    userId: actor.id,
+    action: "order.item_add",
+    entityType: "order",
+    entityId: orderId,
+    details: {
+      orderNumber: order.orderNumber,
+      orderItemId: created.id,
+      phoneModelId: model.id,
+      modelName: model.modelName,
+      quantity: input.quantity,
+      unitPrice: input.unitPrice,
+    },
+  });
+
+  res.status(201).json(buildOrderDetail(orderId));
+});
+
+ordersRouter.patch("/orders/:id/items/:itemId", (req, res) => {
+  const actor = currentUser(req);
+  const orderId = parseId(req.params.id, "order id");
+  const itemId = parseId(req.params.itemId, "order item id");
+  const input = parseBody(orderItemUpdateInputSchema, req.body);
+
+  const order = db.select().from(orders).where(eq(orders.id, orderId)).get();
+  if (!order) throw notFound(MESSAGES.orderNotFound, "ORDER_NOT_FOUND");
+  if (order.status === "invoiced") {
+    throw conflict(MESSAGES.orderLocked, "ORDER_LOCKED");
+  }
+
+  const line = db
+    .select({
+      id: orderItems.id,
+      phoneModelId: orderItems.phoneModelId,
+      quantity: orderItems.quantity,
+      unitPrice: orderItems.unitPrice,
+      modelName: phoneModels.modelName,
+    })
+    .from(orderItems)
+    .innerJoin(phoneModels, eq(phoneModels.id, orderItems.phoneModelId))
+    .where(and(eq(orderItems.id, itemId), eq(orderItems.orderId, orderId)))
+    .get();
+  if (!line) throw notFound("Order item not found.", "ORDER_ITEM_NOT_FOUND");
+
+  if (input.quantity !== undefined && order.status !== "draft") {
+    throw conflict(MESSAGES.orderPlanLocked, "ORDER_NOT_DRAFT");
+  }
+  if (input.quantity !== undefined) {
+    const assigned = db
+      .select({ count: sql<number>`count(*)` })
+      .from(inventoryItems)
+      .where(
+        and(
+          eq(inventoryItems.orderId, orderId),
+          eq(inventoryItems.phoneModelId, line.phoneModelId),
+        ),
+      )
+      .get();
+    const assignedCount = Number(assigned?.count ?? 0);
+    if (assignedCount > 0) {
+      throw conflict(
+        MESSAGES.orderItemUnitsLocked,
+        "ORDER_ITEM_HAS_UNITS",
+        "quantity",
+      );
+    }
+  }
+
+  const nextQuantity = input.quantity ?? line.quantity;
+  const nextUnitPrice = input.unitPrice ?? line.unitPrice;
+
+  db.update(orderItems)
+    .set({ quantity: nextQuantity, unitPrice: nextUnitPrice })
+    .where(eq(orderItems.id, itemId))
+    .run();
+
+  logAudit({
+    userId: actor.id,
+    action: "order.item_update",
+    entityType: "order",
+    entityId: orderId,
+    details: {
+      orderNumber: order.orderNumber,
+      orderItemId: itemId,
+      phoneModelId: line.phoneModelId,
+      modelName: line.modelName,
+      fromQuantity: line.quantity,
+      toQuantity: nextQuantity,
+      fromUnitPrice: line.unitPrice,
+      toUnitPrice: nextUnitPrice,
     },
   });
 
   res.json(buildOrderDetail(orderId));
 });
 
-ordersRouter.post("/orders/:id/pack", (req, res) => {
+ordersRouter.delete("/orders/:id/items/:itemId", (req, res) => {
   const actor = currentUser(req);
   const orderId = parseId(req.params.id, "order id");
-  let orderNumber = "";
+  const itemId = parseId(req.params.itemId, "order item id");
 
-  db.transaction((tx) => {
-    const order = tx.select().from(orders).where(eq(orders.id, orderId)).get();
-    if (!order) throw notFound(MESSAGES.orderNotFound, "ORDER_NOT_FOUND");
-    if (order.status === "invoiced") {
-      throw conflict(MESSAGES.orderLocked, "ORDER_LOCKED");
-    }
-    if (order.status === "packed") {
-      throw conflict("This order is already marked as packed.", "ORDER_ALREADY_PACKED");
-    }
-    orderNumber = order.orderNumber;
+  const order = db.select().from(orders).where(eq(orders.id, orderId)).get();
+  if (!order) throw notFound(MESSAGES.orderNotFound, "ORDER_NOT_FOUND");
+  if (order.status === "invoiced") {
+    throw conflict(MESSAGES.orderLocked, "ORDER_LOCKED");
+  }
+  if (order.status !== "draft") {
+    throw conflict(MESSAGES.orderPlanLocked, "ORDER_NOT_DRAFT");
+  }
 
-    const total = tx
-      .select({ total: sql<number>`coalesce(sum(quantity), 0)` })
-      .from(orderItems)
-      .where(eq(orderItems.orderId, orderId))
-      .get();
+  const line = db
+    .select({
+      id: orderItems.id,
+      phoneModelId: orderItems.phoneModelId,
+      quantity: orderItems.quantity,
+      unitPrice: orderItems.unitPrice,
+      modelName: phoneModels.modelName,
+    })
+    .from(orderItems)
+    .innerJoin(phoneModels, eq(phoneModels.id, orderItems.phoneModelId))
+    .where(and(eq(orderItems.id, itemId), eq(orderItems.orderId, orderId)))
+    .get();
+  if (!line) throw notFound("Order item not found.", "ORDER_ITEM_NOT_FOUND");
 
-    if (!total || Number(total.total) <= 0) {
-      throw badRequest(
-        "Add at least one IMEI before marking the order as packed.",
-        "items",
-      );
-    }
+  const assigned = db
+    .select({ count: sql<number>`count(*)` })
+    .from(inventoryItems)
+    .where(
+      and(
+        eq(inventoryItems.orderId, orderId),
+        eq(inventoryItems.phoneModelId, line.phoneModelId),
+      ),
+    )
+    .get();
+  if (Number(assigned?.count ?? 0) > 0) {
+    throw conflict(MESSAGES.orderItemHasUnits, "ORDER_ITEM_HAS_UNITS");
+  }
 
-    tx.update(orders).set({ status: "packed" }).where(eq(orders.id, orderId)).run();
-  });
+  db.delete(orderItems).where(eq(orderItems.id, itemId)).run();
 
   logAudit({
     userId: actor.id,
-    action: "order.pack",
+    action: "order.item_remove",
     entityType: "order",
     entityId: orderId,
-    details: { orderNumber },
+    details: {
+      orderNumber: order.orderNumber,
+      orderItemId: itemId,
+      phoneModelId: line.phoneModelId,
+      modelName: line.modelName,
+      quantity: line.quantity,
+      unitPrice: line.unitPrice,
+    },
   });
 
   res.json(buildOrderDetail(orderId));
-});
-
-ordersRouter.post("/orders/:id/invoice", (req, res) => {
-  const actor = currentUser(req);
-  const orderId = parseId(req.params.id, "order id");
-  let orderNumber = "";
-  let invoiceNumber = "";
-  let totalUnits = 0;
-  let grandTotal = 0;
-
-  db.transaction((tx) => {
-    const order = tx.select().from(orders).where(eq(orders.id, orderId)).get();
-    if (!order) throw notFound(MESSAGES.orderNotFound, "ORDER_NOT_FOUND");
-    if (order.status === "invoiced") {
-      throw conflict("This order has already been invoiced.", "ORDER_ALREADY_INVOICED");
-    }
-    if (order.status !== "packed") {
-      throw conflict(
-        "Only packed orders can be invoiced. Mark the order as packed first.",
-        "ORDER_NOT_PACKED",
-      );
-    }
-    orderNumber = order.orderNumber;
-
-    const lines = tx
-      .select({ quantity: orderItems.quantity, unitPrice: orderItems.unitPrice })
-      .from(orderItems)
-      .where(eq(orderItems.orderId, orderId))
-      .all();
-
-    totalUnits = lines.reduce((sum, line) => sum + line.quantity, 0);
-    if (totalUnits <= 0) {
-      throw badRequest("An order cannot be invoiced without any items.", "items");
-    }
-    grandTotal = round2(
-      lines.reduce((sum, line) => sum + line.quantity * line.unitPrice, 0),
-    );
-
-    const now = new Date();
-    invoiceNumber = nextInvoiceNumber(tx, now);
-    tx.insert(invoices)
-      .values({
-        orderId,
-        invoiceNumber,
-        totalUnits,
-        grandTotal,
-        createdAt: now.toISOString(),
-        createdBy: actor.id,
-      })
-      .run();
-
-    tx.update(orders)
-      .set({ status: "invoiced" })
-      .where(eq(orders.id, orderId))
-      .run();
-  });
-
-  logAudit({
-    userId: actor.id,
-    action: "order.invoice",
-    entityType: "order",
-    entityId: orderId,
-    details: { orderNumber, invoiceNumber, totalUnits, grandTotal },
-  });
-
-  const invoice = buildInvoicePayload(orderId);
-  if (!invoice) throw notFound(MESSAGES.orderNotFound, "ORDER_NOT_FOUND");
-  res.json(invoice);
 });

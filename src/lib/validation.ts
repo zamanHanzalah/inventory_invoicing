@@ -21,14 +21,35 @@ export const MESSAGES = {
   orderNotFound: "Order not found.",
   shipmentNotFound: "Shipment not found.",
   orderLocked:
-    "This order has been invoiced and is locked. No further IMEIs can be added or removed.",
+    "This order has been invoiced and is locked. No further changes can be made.",
+  orderNotDraft:
+    "Only draft orders can be packed. This order is already packed or invoiced.",
+  orderPlanLocked:
+    "Only draft orders can add, change or remove requested items.",
+  orderEditDraft: "Only draft orders can be edited.",
+  orderNotReady:
+    "Scan every requested unit before marking this order as packed.",
+  modelNotRequested: "This phone model isn't requested on this order.",
+  orderQuantityReached:
+    "All requested units of this model have already been scanned.",
+  orderItemDuplicate: "This model is already on the order.",
+  orderItemHasUnits:
+    "Remove the scanned IMEIs from this model before deleting its line.",
+  orderItemQuantityBelowScanned:
+    "Quantity cannot be lower than the units already scanned.",
+  orderItemUnitsLocked:
+    "Release the scanned IMEIs from this model before changing its quantity.",
   orderNumberTaken: "Order number is already in use.",
   invalidCredentials: "Invalid username or password.",
   shipmentCompleted:
     "This shipment is completed. Re-activate it before adding more stock.",
   shipmentCompletedForbidden:
     "This shipment is completed and is no longer available.",
+  databaseConfirmation: "Type CLEAR DATA to confirm this action.",
+  protectedTable: "This table is protected and cannot be cleared.",
 } as const;
+
+export const CLEAR_DATA_CONFIRMATION = "CLEAR DATA";
 
 /** Today's date as a local YYYY-MM-DD string (no UTC drift). */
 export function todayIsoDate(date: Date = new Date()): string {
@@ -294,6 +315,57 @@ export const orderFormSchema = z.object({
 export type OrderFormValues = z.infer<typeof orderFormSchema>;
 
 export const createOrderInputSchema = orderFormSchema;
+export const orderCustomerUpdateInputSchema = z.object({
+  customerId: customerIdSchema,
+});
+
+export const MAX_ORDER_QUANTITY = 9999;
+
+export const orderQuantitySchema = z.coerce
+  .number({ invalid_type_error: "Quantity must be a number." })
+  .int("Quantity must be a whole number.")
+  .min(1, "Quantity must be at least 1.")
+  .max(MAX_ORDER_QUANTITY, `Quantity must be ${MAX_ORDER_QUANTITY} or fewer.`);
+
+export const orderItemFormSchema = z.object({
+  phoneModelId: z
+    .string({ required_error: "Select a phone model." })
+    .trim()
+    .min(1, "Select a phone model."),
+  quantity: z
+    .string({ required_error: "Quantity is required." })
+    .trim()
+    .min(1, "Quantity is required.")
+    .refine(
+      (value) => Number.isInteger(Number(value)) && Number(value) >= 1,
+      "Quantity must be at least 1.",
+    )
+    .refine(
+      (value) => Number(value) <= MAX_ORDER_QUANTITY,
+      `Quantity must be ${MAX_ORDER_QUANTITY} or fewer.`,
+    ),
+  unitPrice: priceInputSchema,
+});
+export type OrderItemFormValues = z.infer<typeof orderItemFormSchema>;
+
+export const orderItemInputSchema = z.object({
+  phoneModelId: z.coerce
+    .number({ invalid_type_error: "Select a phone model." })
+    .int("Select a phone model.")
+    .positive("Select a phone model."),
+  quantity: orderQuantitySchema,
+  unitPrice: unitPriceSchema,
+});
+
+export const orderItemUpdateInputSchema = z
+  .object({
+    quantity: orderQuantitySchema.optional(),
+    unitPrice: unitPriceSchema.optional(),
+  })
+  .refine(
+    (value) => value.quantity !== undefined || value.unitPrice !== undefined,
+    { message: "Enter a quantity or unit price to update." },
+  );
 
 export const scanImeiInputSchema = z.object({
   imei: z.string().trim().min(1, IMEI_ERROR),

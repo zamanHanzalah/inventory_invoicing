@@ -40,9 +40,11 @@ export function ModelCard({
             {model.modelName}
           </h2>
           <div className="mt-1.5 flex flex-wrap items-center gap-2">
-            <MonoChip className="border-primary/20 bg-primary/10 text-primary">
-              {formatMoney(model.unitPrice)}
-            </MonoChip>
+            {model.unitPrice !== null ? (
+              <MonoChip className="border-primary/20 bg-primary/10 text-primary">
+                {formatMoney(model.unitPrice)}
+              </MonoChip>
+            ) : null}
             <span className="font-mono text-[11px] uppercase tracking-[0.12em] text-muted-foreground">
               {model.inStock} in stock · {model.sold} sold
             </span>

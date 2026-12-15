@@ -47,8 +47,8 @@ inventoryRouter.get("/inventory", requireAuth, (req, res) => {
     imei: inventoryItems.imei,
     modelName: phoneModels.modelName,
     status: inventoryItems.status,
-    unitPrice: phoneModels.unitPrice,
     soldAt: inventoryItems.soldAt,
+    ...(isManager ? { unitPrice: phoneModels.unitPrice } : {}),
   };
   const sort = resolveSort(sortColumns, req, "receivedAt", "desc");
 
@@ -91,7 +91,11 @@ inventoryRouter.get("/inventory", requireAuth, (req, res) => {
 
   const items = rows.map((row) => ({
     ...row,
+    // Employees get a read-only stock view: no prices, supplier or order links.
+    unitPrice: isManager ? row.unitPrice : null,
     supplierName: isManager ? row.supplierName : null,
+    orderId: isManager ? row.orderId : null,
+    orderNumber: isManager ? row.orderNumber : null,
   }));
 
   const counts = db
@@ -105,16 +109,39 @@ inventoryRouter.get("/inventory", requireAuth, (req, res) => {
   // Lightweight shipment filter options. Employees only get active shipments
   // (and no supplier info) since completed shipments aren't available to them.
   const shipmentOptions = db
-    .selectDistinct({
+    .select({
       id: shipments.id,
       shipmentDate: shipments.shipmentDate,
       supplierName: suppliers.name,
     })
     .from(shipments)
-    .innerJoin(phoneModels, eq(phoneModels.shipmentId, shipments.id))
+    .innerJoin(suppliers, eq(suppliers.id, shipments.supplierId))
+    .where(
+      isManager
+        ? sql`exists (select 1 from phone_models pm where pm.shipment_id = ${shipments.id})`
+        : combine([
+            eq(shipments.status, "active"),
+            sql`exists (select 1 from phone_models pm where pm.shipment_id = ${shipments.id})`,
+          ]),
+    )
+    .orderBy(desc(shipments.shipmentDate), desc(shipments.id))
+    .all();
+
+  // Model filter options are served here so employees never need the
+  // manager-only model catalogue endpoint.
+  const modelOptions = db
+    .select({
+      id: phoneModels.id,
+      modelName: phoneModels.modelName,
+      shipmentId: phoneModels.shipmentId,
+      shipmentDate: shipments.shipmentDate,
+      supplierName: suppliers.name,
+    })
+    .from(phoneModels)
+    .innerJoin(shipments, eq(shipments.id, phoneModels.shipmentId))
     .innerJoin(suppliers, eq(suppliers.id, shipments.supplierId))
     .where(isManager ? undefined : eq(shipments.status, "active"))
-    .orderBy(desc(shipments.shipmentDate), desc(shipments.id))
+    .orderBy(asc(phoneModels.modelName), asc(phoneModels.id))
     .all();
 
   res.json({
@@ -125,6 +152,13 @@ inventoryRouter.get("/inventory", requireAuth, (req, res) => {
     },
     shipments: shipmentOptions.map((option) => ({
       id: option.id,
+      shipmentDate: option.shipmentDate,
+      supplierName: isManager ? option.supplierName : null,
+    })),
+    models: modelOptions.map((option) => ({
+      id: option.id,
+      modelName: option.modelName,
+      shipmentId: option.shipmentId,
       shipmentDate: option.shipmentDate,
       supplierName: isManager ? option.supplierName : null,
     })),

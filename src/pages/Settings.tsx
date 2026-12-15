@@ -9,14 +9,19 @@ import { useHealth } from "@/lib/queries";
 
 const PERMISSIONS: Array<{ role: string; access: string }> = [
   {
-    role: "Admin / Manager",
+    role: "Admin",
     access:
-      "Dashboard, shipments, phone models, inventory intake, orders, invoices register, customers, suppliers, users & accounts, audit log, settings.",
+      "Everything an Admin or Manager can access, plus the admin-only Database console (inspect tables and safely clear operational data).",
+  },
+  {
+    role: "Manager",
+    access:
+      "Full workspace access: Dashboard, Inventory (Shipments, Phone Models, Inventory), Sales (Orders management, Packing, Invoices), Contacts (Customers, Suppliers), and Administration (Users, Audit Logs, Settings).",
   },
   {
     role: "Employee",
     access:
-      "Dashboard (limited), orders & packing (scan IMEIs, mark packed, generate/view invoices), read-only inventory search.",
+      "Dashboard work summary, Active Shipments (IMEI intake), read-only Inventory Search, and Packing (scan requested IMEIs into draft orders and mark packed). No Orders management, Invoices, Customers, Suppliers, Phone Models, Users, Audit Logs, Settings, or Database.",
   },
 ];
 

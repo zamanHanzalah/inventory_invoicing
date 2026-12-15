@@ -110,7 +110,9 @@ export default function ShipmentDetail() {
             : "It may have been removed, or the link is incorrect."}
         </p>
         <Button asChild className="mt-6 h-11 rounded-2xl px-5">
-          <Link to="/shipments">Back to shipments</Link>
+          <Link to="/shipments">
+            Back to {canManage ? "shipments" : "active shipments"}
+          </Link>
         </Button>
       </div>
     );
@@ -142,9 +144,12 @@ export default function ShipmentDetail() {
   return (
     <div>
       <PageHeader
-        back={{ to: "/shipments", label: "All shipments" }}
+        back={{
+          to: "/shipments",
+          label: canManage ? "All shipments" : "Active shipments",
+        }}
         eyebrow={`${shipmentLabel(shipment.id)} · ${formatDateOnly(shipment.shipmentDate)}`}
-        title={shipment.supplierName}
+        title={shipment.supplierName ?? shipmentLabel(shipment.id)}
         description={
           [
             shipment.supplierContactPerson,

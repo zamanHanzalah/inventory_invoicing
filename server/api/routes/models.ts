@@ -37,7 +37,7 @@ import {
 
 export const modelsRouter = Router();
 
-// Any signed-in user can read the sanitized catalogue; writes are manager-only.
+// Phone model management is manager-only; IMEI intake is handled separately below.
 modelsRouter.use("/models", requireAuth);
 
 type IntakeResult = {
@@ -62,9 +62,7 @@ const modelListSelect = {
 };
 
 /** Catalogue list: search, filter, sort and paginate. */
-modelsRouter.get("/models", (req, res) => {
-  const actor = currentUser(req);
-  const isManager = actor.role === "admin" || actor.role === "manager";
+modelsRouter.get("/models", requireManager, (req, res) => {
   const list = parseListQuery(req);
   const shipmentId = positiveIntParam(req.query.shipmentId);
   const supplierId = positiveIntParam(req.query.supplierId);
@@ -108,10 +106,6 @@ modelsRouter.get("/models", (req, res) => {
 
   const items = rows.map((row) => ({
     ...row,
-    // Employees get the catalogue needed for inventory filters without
-    // supplier/shipment sourcing details.
-    supplierName: isManager ? row.supplierName : null,
-    supplierId: isManager ? row.supplierId : null,
     total: Number(row.total),
     inStock: Number(row.inStock),
     sold: Number(row.sold),
@@ -223,7 +217,7 @@ modelsRouter.delete("/models/:id", requireAuth, requireManager, (req, res) => {
   res.json({ ok: true });
 });
 
-modelsRouter.get("/models/:id/imeis", requireAuth, requireManager, (req, res) => {
+modelsRouter.get("/models/:id/imeis", requireManager, (req, res) => {
   const id = parseId(req.params.id, "model id");
 
   const model = db

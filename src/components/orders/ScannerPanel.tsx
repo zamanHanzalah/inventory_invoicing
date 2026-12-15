@@ -56,7 +56,7 @@ export function ScannerPanel({
           disabled={locked}
           submitLabel="Add"
           placeholder={locked ? "Order is locked" : "Scan or type 15-digit IMEI"}
-          helperText="Each scan reserves the unit for this order and marks it sold. Paste several lines to pack in bulk."
+          helperText="Scan IMEIs matching the requested models. Each scan reserves that unit for this order and marks it sold. Paste several lines for bulk scanning."
           onScan={async (imei) => {
             await scan.mutateAsync(imei);
           }}

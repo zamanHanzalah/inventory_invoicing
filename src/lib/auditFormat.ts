@@ -68,9 +68,55 @@ export function summarizeAudit(
       const name = stringValue(details.modelName);
       return name ? `Removed phone model ${name}` : "Removed phone model";
     }
+    case "order.create": {
+      const orderNumber = stringValue(details.orderNumber);
+      return orderNumber ? `Order ${orderNumber} created` : "Order created";
+    }
+    case "order.update": {
+      const orderNumber = stringValue(details.orderNumber);
+      return orderNumber ? `Order ${orderNumber} updated` : "Order updated";
+    }
+    case "order.delete": {
+      const orderNumber = stringValue(details.orderNumber);
+      const released = details.releasedUnits;
+      const releasedCount =
+        typeof released === "number" ? released : Number(released ?? 0);
+      return orderNumber
+        ? `Order ${orderNumber} deleted${releasedCount > 0 ? ` · ${releasedCount} IMEI${releasedCount === 1 ? "" : "s"} released` : ""}`
+        : "Order deleted";
+    }
+    case "order.item_add": {
+      const name = stringValue(details.modelName);
+      return name ? `Requested item added: ${name}` : "Requested order item added";
+    }
+    case "order.item_update": {
+      const name = stringValue(details.modelName);
+      return name ? `Requested item updated: ${name}` : "Requested order item updated";
+    }
+    case "order.item_remove": {
+      const name = stringValue(details.modelName);
+      return name ? `Requested item removed: ${name}` : "Requested order item removed";
+    }
     case "order.pack": {
       const orderNumber = stringValue(details.orderNumber);
       return orderNumber ? `Order ${orderNumber} marked packed` : "Order marked packed";
+    }
+    case "database.clear":
+    case "database.reset": {
+      const preset = stringValue(details.preset);
+      const table = stringValue(details.table);
+      const label = table
+        ? `table ${table}`
+        : preset
+          ? `preset ${preset.replace(/_/g, " ")}`
+          : "operational data";
+      if (action === "database.reset") {
+        return `Safe operational reset (${label})`;
+      }
+      if (preset) {
+        return `Database preset cleared (${label})`;
+      }
+      return `Database cleared (${label})`;
     }
     case "order.invoice": {
       const invoiceNumber = stringValue(details.invoiceNumber);
@@ -185,6 +231,23 @@ export function auditContext(
     const reason = stringValue(details.reason);
     if (role) parts.push(`role: ${role}`);
     if (reason) parts.push(reason.replace(/_/g, " "));
+    if (Array.isArray(details.requiredRoles)) {
+      parts.push(
+        `requires: ${details.requiredRoles.map((r) => String(r)).join(" / ")}`,
+      );
+    }
+  }
+  if (action === "database.clear" || action === "database.reset") {
+    if (Array.isArray(details.clearedTables)) {
+      const tables = details.clearedTables.map((t) => String(t));
+      parts.push(
+        tables.length > 0 ? `changed: ${tables.join(", ")}` : "no rows changed",
+      );
+    }
+    const released = details.releasedImeis;
+    if (typeof released === "number" && released > 0) {
+      parts.push(`${released} IMEIs released`);
+    }
   }
   return parts;
 }

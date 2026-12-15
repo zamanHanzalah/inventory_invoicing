@@ -71,7 +71,10 @@ export function requireRole(...roles: Array<AuthedUser["role"]>) {
     }
     if (!roles.includes(user.role)) {
       logPermissionDenied(req, {
-        details: { requiredRoles: roles },
+        details: {
+          requiredRoles: roles,
+          actualRole: user.role,
+        },
       });
       next(
         new AppError(
@@ -87,3 +90,4 @@ export function requireRole(...roles: Array<AuthedUser["role"]>) {
 }
 
 export const requireManager = requireRole("admin", "manager");
+export const requireAdmin = requireRole("admin");

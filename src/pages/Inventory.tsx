@@ -17,12 +17,14 @@ import {
   type SortState,
 } from "@/components/SortableHeader";
 import { Skeleton } from "@/components/ui/skeleton";
-import { useInventory, useModelCatalogue, type InventoryStatus } from "@/lib/queries";
+import { useAuth } from "@/lib/auth";
+import { useInventory, type InventoryStatus } from "@/lib/queries";
 import { useDebouncedValue } from "@/hooks/useDebouncedValue";
 import { formatDateOnly, formatMoney, shipmentLabel } from "@/lib/format";
 import { cn } from "@/lib/utils";
 
 export default function Inventory() {
+  const { canManage } = useAuth();
   const [search, setSearch] = useState("");
   const q = useDebouncedValue(search, 250);
   const [status, setStatus] = useState<"" | InventoryStatus>("");
@@ -52,11 +54,7 @@ export default function Inventory() {
     sortDir: sort.sortDir,
   });
 
-  const { data: modelsCatalog } = useModelCatalogue();
-  const models = useMemo(
-    () => modelsCatalog?.items ?? [],
-    [modelsCatalog?.items],
-  );
+  const models = useMemo(() => data?.models ?? [], [data?.models]);
 
   const groupedModels = useMemo(() => {
     const groups = new Map<string, { label: string; models: typeof models }>();
@@ -91,11 +89,15 @@ export default function Inventory() {
   return (
     <div>
       <PageHeader
-        eyebrow="Stock ledger"
-        title="Inventory"
+        eyebrow={canManage ? "Stock ledger" : "Read-only stock search"}
+        title={canManage ? "Inventory" : "Inventory Search"}
         description={
           data
-            ? `${data.counts.inStock} units in stock · ${data.counts.sold} sold. Search by IMEI or model, or filter by status, shipment and date range.`
+            ? `${data.counts.inStock} units in stock · ${data.counts.sold} sold. ${
+                canManage
+                  ? "Search by IMEI or model, or filter by status, shipment and date range."
+                  : "Search by IMEI or model and check current stock status."
+              }`
             : "Search every IMEI that has passed through the warehouse."
         }
       />
@@ -204,7 +206,7 @@ export default function Inventory() {
             )}
           >
             <div className="overflow-x-auto">
-              <table className="data-table min-w-[920px]">
+              <table className={cn("data-table", canManage ? "min-w-[920px]" : "min-w-[720px]")}>
                 <thead>
                   <tr>
                     <SortableHeader
@@ -221,14 +223,16 @@ export default function Inventory() {
                       sortDir={sort.sortDir}
                       onSort={handleSort}
                     />
-                    <SortableHeader
-                      label="Unit price"
-                      sortKey="unitPrice"
-                      sortBy={sort.sortBy}
-                      sortDir={sort.sortDir}
-                      onSort={handleSort}
-                      align="right"
-                    />
+                    {canManage ? (
+                      <SortableHeader
+                        label="Unit price"
+                        sortKey="unitPrice"
+                        sortBy={sort.sortBy}
+                        sortDir={sort.sortDir}
+                        onSort={handleSort}
+                        align="right"
+                      />
+                    ) : null}
                     <SortableHeader
                       label="Status"
                       sortKey="status"
@@ -243,7 +247,7 @@ export default function Inventory() {
                       sortDir={sort.sortDir}
                       onSort={handleSort}
                     />
-                    <th scope="col">Order</th>
+                    {canManage ? <th scope="col">Order</th> : null}
                   </tr>
                 </thead>
                 <tbody>
@@ -255,34 +259,36 @@ export default function Inventory() {
                       <td>
                         <p className="font-medium leading-snug">{item.modelName}</p>
                         <p className="mt-0.5 font-mono text-[11px] uppercase tracking-[0.1em] text-muted-foreground">
-                          {item.supplierName
-                            ? `${item.supplierName} · `
-                            : ""}
+                          {item.supplierName ? `${item.supplierName} · ` : ""}
                           {shipmentLabel(item.shipmentId)} ·{" "}
                           {formatDateOnly(item.shipmentDate)}
                         </p>
                       </td>
-                      <td className="num whitespace-nowrap">
-                        {formatMoney(item.unitPrice)}
-                      </td>
+                      {canManage ? (
+                        <td className="num whitespace-nowrap">
+                          {item.unitPrice !== null ? formatMoney(item.unitPrice) : "—"}
+                        </td>
+                      ) : null}
                       <td>
                         <StatusChip status={item.status} />
                       </td>
                       <td className="whitespace-nowrap font-mono text-[13px] text-muted-foreground tabular-nums">
                         {formatDateOnly(item.receivedAt.slice(0, 10))}
                       </td>
-                      <td className="whitespace-nowrap">
-                        {item.orderId && item.orderNumber ? (
-                          <Link
-                            to={`/orders/${item.orderId}`}
-                            className="font-mono text-[13px] font-medium tracking-[0.06em] text-primary underline-offset-4 hover:underline"
-                          >
-                            {item.orderNumber}
-                          </Link>
-                        ) : (
-                          <span className="text-muted-foreground">—</span>
-                        )}
-                      </td>
+                      {canManage ? (
+                        <td className="whitespace-nowrap">
+                          {item.orderId && item.orderNumber ? (
+                            <Link
+                              to={`/orders/${item.orderId}`}
+                              className="font-mono text-[13px] font-medium tracking-[0.06em] text-primary underline-offset-4 hover:underline"
+                            >
+                              {item.orderNumber}
+                            </Link>
+                          ) : (
+                            <span className="text-muted-foreground">—</span>
+                          )}
+                        </td>
+                      ) : null}
                     </tr>
                   ))}
                 </tbody>

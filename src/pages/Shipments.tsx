@@ -70,6 +70,12 @@ export default function Shipments() {
     sortDir,
   });
 
+  const sortOptions = canManage
+    ? SORT_OPTIONS
+    : SORT_OPTIONS.filter(
+        (option) => option.value !== "supplier-asc" && option.value !== "supplier-desc",
+      );
+
   const hasFilters = Boolean(search || dateFrom || dateTo || sort !== "date-desc");
   const shipments = data?.items ?? [];
 
@@ -83,8 +89,8 @@ export default function Shipments() {
   return (
     <div>
       <PageHeader
-        eyebrow={canManage ? "Phase 1 · Receive stock" : "Stock intake"}
-        title="Shipments"
+        eyebrow={canManage ? "Phase 1 · Receive stock" : "Stock intake · Active only"}
+        title={canManage ? "Shipments" : "Active Shipments"}
         description={
           canManage
             ? "Every delivery from a supplier. Open a shipment to add phone models and scan IMEIs into inventory, then mark it completed when every unit is scanned."
@@ -132,7 +138,11 @@ export default function Shipments() {
         <FilterSearch
           value={search}
           onChange={setSearch}
-          placeholder="Search supplier, notes or SHP number"
+          placeholder={
+            canManage
+              ? "Search supplier, notes or SHP number"
+              : "Search notes or SHP number"
+          }
           ariaLabel="Search shipments"
           className="min-w-[240px] flex-1"
         />
@@ -163,7 +173,7 @@ export default function Shipments() {
             aria-label="Sort shipments"
             className={filterControlClass}
           >
-            {SORT_OPTIONS.map((option) => (
+            {sortOptions.map((option) => (
               <option key={option.value} value={option.value}>
                 {option.label}
               </option>
@@ -229,7 +239,7 @@ export default function Shipments() {
                       <StatusChip status={shipment.status} />
                     </div>
                     <h2 className="mt-1 truncate font-display text-lg font-semibold tracking-tight">
-                      {shipment.supplierName}
+                      {shipment.supplierName ?? shipmentLabel(shipment.id)}
                     </h2>
                     <p className="mt-1 font-mono text-[11px] uppercase tracking-[0.12em] text-muted-foreground">
                       {shipment.modelCount} {plural(shipment.modelCount, "model")} ·{" "}

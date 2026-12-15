@@ -44,7 +44,7 @@ function sortParams(sort: OrderSort): {
   }
 }
 
-export default function Orders({ packingQueue = false }: { packingQueue?: boolean }) {
+export default function Orders() {
   const [search, setSearch] = useState("");
   const q = useDebouncedValue(search, 250);
   const [status, setStatus] = useState("");
@@ -58,10 +58,9 @@ export default function Orders({ packingQueue = false }: { packingQueue?: boolea
   }, [q, status, dateFrom, dateTo, sort]);
 
   const { sortBy, sortDir } = sortParams(sort);
-  const effectiveStatus = packingQueue ? "open" : status;
   const { data, isLoading, isError, isFetching } = useOrders({
     q,
-    status: effectiveStatus,
+    status,
     dateFrom,
     dateTo,
     page,
@@ -70,7 +69,7 @@ export default function Orders({ packingQueue = false }: { packingQueue?: boolea
   });
 
   const hasFilters = Boolean(
-    search || (!packingQueue && status) || dateFrom || dateTo || sort !== "date-desc",
+    search || status || dateFrom || dateTo || sort !== "date-desc",
   );
   const orders = data?.items ?? [];
 
@@ -85,14 +84,10 @@ export default function Orders({ packingQueue = false }: { packingQueue?: boolea
   return (
     <div>
       <PageHeader
-        eyebrow={packingQueue ? "Sales · Pack orders" : "Phase 2 & 3 · Pack and invoice"}
-        title={packingQueue ? "Packing" : "Orders"}
-        description={
-          packingQueue
-            ? "Open orders waiting to be packed or invoiced. Scan IMEIs, mark an order packed, then generate its invoice."
-            : "Scan IMEIs into an order, mark it packed, then generate a two-part invoice with the full IMEI manifest."
-        }
-        actions={packingQueue ? undefined : <NewOrderSheet />}
+        eyebrow="Sales · Order management"
+        title="Orders"
+        description="Create orders, choose requested models and selling prices, track packing progress, and invoice packed orders."
+        actions={<NewOrderSheet />}
       />
 
       <FilterBar hasFilters={hasFilters} onClear={clearFilters}>
@@ -103,21 +98,19 @@ export default function Orders({ packingQueue = false }: { packingQueue?: boolea
           ariaLabel="Search orders"
           className="min-w-[240px] flex-1"
         />
-        {!packingQueue ? (
-          <FilterField label="Status" className="lg:w-44">
-            <select
-              value={status}
-              onChange={(event) => setStatus(event.target.value)}
-              aria-label="Filter by order status"
-              className={filterControlClass}
-            >
-              <option value="">All statuses</option>
-              <option value="draft">Draft</option>
-              <option value="packed">Packed</option>
-              <option value="invoiced">Invoiced</option>
-            </select>
-          </FilterField>
-        ) : null}
+        <FilterField label="Status" className="lg:w-44">
+          <select
+            value={status}
+            onChange={(event) => setStatus(event.target.value)}
+            aria-label="Filter by order status"
+            className={filterControlClass}
+          >
+            <option value="">All statuses</option>
+            <option value="draft">Draft</option>
+            <option value="packed">Packed</option>
+            <option value="invoiced">Invoiced</option>
+          </select>
+        </FilterField>
         <FilterField label="From" className="lg:w-40">
           <input
             type="date"
@@ -167,21 +160,13 @@ export default function Orders({ packingQueue = false }: { packingQueue?: boolea
       ) : orders.length === 0 ? (
         <EmptyState
           icon={ClipboardList}
-          title={
-            hasFilters
-              ? "No orders match those filters"
-              : packingQueue
-                ? "Nothing to pack right now"
-                : "No orders yet"
-          }
+          title={hasFilters ? "No orders match those filters" : "No orders yet"}
           description={
             hasFilters
               ? "Try a different search term, status or date range."
-              : packingQueue
-                ? "Every order has been invoiced. New open orders will appear here."
-                : "Create an order for a customer, then scan the IMEIs of the units you're sending out."
+              : "Create an order for a customer, then add requested models and selling prices."
           }
-          action={!hasFilters && !packingQueue ? <NewOrderSheet /> : undefined}
+          action={!hasFilters ? <NewOrderSheet /> : undefined}
         />
       ) : (
         <>
@@ -195,11 +180,7 @@ export default function Orders({ packingQueue = false }: { packingQueue?: boolea
               <li key={order.id} className="panel p-4 sm:p-5">
                 <div className="flex flex-col gap-4 sm:flex-row sm:items-center">
                   <Link
-                    to={
-                      order.status === "invoiced"
-                        ? `/orders/${order.id}/invoice`
-                        : `/orders/${order.id}`
-                    }
+                    to={`/orders/${order.id}`}
                     className="group min-w-0 flex-1"
                   >
                     <div className="flex flex-wrap items-center gap-2">
@@ -218,11 +199,12 @@ export default function Orders({ packingQueue = false }: { packingQueue?: boolea
                     </h2>
                     <p className="mt-1 font-mono text-[12px] uppercase tracking-[0.08em] text-muted-foreground">
                       {formatDateTimeWithTime(order.createdAt)} · {order.itemCount}{" "}
-                      {plural(order.itemCount, "unit")} · {formatMoney(order.total)}
+                      {plural(order.itemCount, "planned unit")} · {order.imeiCount}{" "}
+                      scanned · {formatMoney(order.total)}
                     </p>
                   </Link>
 
-                  <div className="flex shrink-0 items-center gap-2">
+                  <div className="flex shrink-0 flex-wrap items-center gap-2">
                     {order.status === "invoiced" ? (
                       <Button
                         asChild
@@ -235,18 +217,21 @@ export default function Orders({ packingQueue = false }: { packingQueue?: boolea
                           <ChevronRight className="ml-1 h-4 w-4" />
                         </Link>
                       </Button>
-                    ) : (
-                      <Button
-                        asChild
-                        className="h-11 rounded-2xl px-4"
-                        variant={order.status === "packed" ? "default" : "outline"}
-                      >
-                        <Link to={`/orders/${order.id}`}>
-                          {order.status === "packed" ? "Continue to invoice" : "Pack order"}
-                          <ChevronRight className="ml-1 h-4 w-4" />
-                        </Link>
-                      </Button>
-                    )}
+                    ) : null}
+                    <Button
+                      asChild
+                      className="h-11 rounded-2xl px-4"
+                      variant={order.status === "packed" ? "default" : "outline"}
+                    >
+                      <Link to={`/orders/${order.id}`}>
+                        {order.status === "packed"
+                          ? "Review & invoice"
+                          : order.status === "invoiced"
+                            ? "View order"
+                            : "Manage order"}
+                        <ChevronRight className="ml-1 h-4 w-4" />
+                      </Link>
+                    </Button>
                   </div>
                 </div>
               </li>

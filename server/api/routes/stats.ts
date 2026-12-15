@@ -31,12 +31,18 @@ statsRouter.get("/stats", requireAuth, (req, res) => {
     }
   }
 
-  // Employees get a limited dashboard payload: stock and order counts only.
+  // Employees get a limited work summary: no sales, financial totals or
+  // management-oriented counts.
   if (!isManager) {
+    const activeShipments = db
+      .select({ count: sql<number>`count(*)` })
+      .from(shipments)
+      .where(eq(shipments.status, "active"))
+      .get();
     res.json({
       inStock: Number(stock?.inStock ?? 0),
-      sold: Number(stock?.sold ?? 0),
-      orders: orderCounts,
+      activeShipments: Number(activeShipments?.count ?? 0),
+      draftOrders: orderCounts.draft,
     });
     return;
   }

@@ -67,7 +67,7 @@ export function NewOrderSheet() {
         orderNumber: values.orderNumber,
         customerId: values.customerId,
       });
-      toast.success(`Order ${created.orderNumber} created — start scanning IMEIs.`);
+      toast.success(`Order ${created.orderNumber} created — add requested models.`);
       setOpen(false);
       navigate(`/orders/${created.id}`);
     } catch (error) {
@@ -101,13 +101,13 @@ export function NewOrderSheet() {
 
       <SheetContent className="w-full rounded-l-3xl border-l-border/70 bg-background p-6 sm:max-w-md">
         <SheetHeader className="space-y-1.5 text-left">
-          <p className="eyebrow">Phase 2 · Pack</p>
+          <p className="eyebrow">Sales · Order management</p>
           <SheetTitle className="font-display text-2xl tracking-tight">
             New order
           </SheetTitle>
           <SheetDescription>
-            Pick the customer, then scan the IMEIs of the phones going into the
-            order.
+            Pick the customer. On the next step you'll add the requested models
+            and their selling prices.
           </SheetDescription>
         </SheetHeader>
 
@@ -155,17 +155,10 @@ export function NewOrderSheet() {
                     allowCreate={canManage}
                     invalid={Boolean(form.formState.errors.customerId)}
                   />
-                  {!canManage ? (
-                    <p className="mt-1.5 text-[13px] text-muted-foreground">
-                      Choose an existing customer. Ask an admin or manager to add
-                      new ones.
-                    </p>
-                  ) : (
-                    <p className="mt-1.5 text-[13px] text-muted-foreground">
-                      Search by name, or add a new customer without leaving this
-                      sheet.
-                    </p>
-                  )}
+                  <p className="mt-1.5 text-[13px] text-muted-foreground">
+                    Search by name, or add a new customer without leaving this
+                    sheet.
+                  </p>
                   <FormMessage className="field-error" />
                 </FormItem>
               )}

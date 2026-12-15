@@ -45,8 +45,8 @@ export type UserRow = {
 export type ShipmentSummary = {
   id: number;
   shipmentDate: string;
-  supplierId: number;
-  supplierName: string;
+  supplierId: number | null;
+  supplierName: string | null;
   notes: string | null;
   status: ShipmentStatus;
   modelCount: number;
@@ -68,7 +68,7 @@ export type ShipmentImei = {
 export type ShipmentModel = {
   id: number;
   modelName: string;
-  unitPrice: number;
+  unitPrice: number | null;
   createdAt: string;
   total: number;
   inStock: number;
@@ -79,8 +79,8 @@ export type ShipmentModel = {
 export type ShipmentDetail = {
   id: number;
   shipmentDate: string;
-  supplierId: number;
-  supplierName: string;
+  supplierId: number | null;
+  supplierName: string | null;
   supplierContactPerson: string | null;
   supplierPhone: string | null;
   supplierEmail: string | null;
@@ -110,6 +110,8 @@ export type OrderLine = {
   phoneModelId: number;
   modelName: string;
   quantity: number;
+  assignedQuantity: number;
+  remainingQuantity: number;
   unitPrice: number;
   lineTotal: number;
 };
@@ -121,7 +123,7 @@ export type PackedUnit = {
   soldAt: string | null;
   phoneModelId: number;
   modelName: string;
-  unitPrice: number;
+  unitPrice: number | null;
 };
 
 export type OrderDetail = {
@@ -138,7 +140,59 @@ export type OrderDetail = {
   lines: OrderLine[];
   units: PackedUnit[];
   totalUnits: number;
+  assignedUnits: number;
+  isFullyPacked: boolean;
   grandTotal: number;
+};
+
+export type PackingOrderSummary = {
+  id: number;
+  orderNumber: string;
+  customerName: string;
+  createdAt: string;
+  status: OrderStatus;
+  plannedUnits: number;
+  assignedUnits: number;
+  isFullyPacked: boolean;
+};
+
+export type PackingOrderLine = {
+  id: number;
+  phoneModelId: number;
+  modelName: string;
+  quantity: number;
+  assignedQuantity: number;
+  remainingQuantity: number;
+  unitPrice: number | null;
+  lineTotal: number | null;
+};
+
+export type PackingOrderUnit = {
+  id: number;
+  imei: string;
+  status: InventoryStatus;
+  soldAt: string | null;
+  phoneModelId: number;
+  modelName: string;
+  unitPrice: number | null;
+};
+
+export type PackingOrderDetail = {
+  id: number;
+  orderNumber: string;
+  customerName: string;
+  customerContactPerson?: string | null;
+  customerPhone?: string | null;
+  customerEmail?: string | null;
+  createdAt: string;
+  status: OrderStatus;
+  plannedUnits: number;
+  assignedUnits: number;
+  isFullyPacked: boolean;
+  lines: PackingOrderLine[];
+  units: PackingOrderUnit[];
+  grandTotal: number | null;
+  invoiceNumber: string | null;
 };
 
 export type InvoiceGroup = {
@@ -215,7 +269,7 @@ export type InventoryRow = {
   orderId: number | null;
   phoneModelId: number;
   modelName: string;
-  unitPrice: number;
+  unitPrice: number | null;
   shipmentId: number;
   supplierName: string | null;
   shipmentDate: string;
@@ -228,17 +282,60 @@ export type InventoryShipmentOption = {
   supplierName: string | null;
 };
 
+export type InventoryModelOption = {
+  id: number;
+  modelName: string;
+  shipmentId: number;
+  shipmentDate: string;
+  supplierName: string | null;
+};
+
 export type InventoryResponse = Paged<InventoryRow> & {
   counts: { inStock: number; sold: number };
   shipments: InventoryShipmentOption[];
+  models: InventoryModelOption[];
 };
 
 export type Stats = {
   inStock: number;
-  sold: number;
-  orders: { draft: number; packed: number; invoiced: number };
+  sold?: number;
+  activeShipments?: number;
+  draftOrders?: number;
+  orders?: { draft: number; packed: number; invoiced: number };
   invoicedValue?: number;
   shipments?: number;
+};
+
+export type DatabaseTableInfo = {
+  name: string;
+  label: string;
+  rowCount: number;
+  clearable: boolean;
+  lockedReason: string | null;
+  clearRule: string | null;
+};
+
+export type DatabaseTableData = {
+  table: string;
+  label: string;
+  columns: Array<{ name: string; type: string }>;
+  items: Array<Record<string, unknown>>;
+  total: number;
+  page: number;
+  pageSize: number;
+  clearable: boolean;
+  lockedReason: string | null;
+  clearRule: string | null;
+};
+
+export type DatabaseClearResult = {
+  ok: true;
+  target: "table" | "preset";
+  table?: string;
+  preset?: string;
+  cleared: Record<string, number>;
+  skipped: Record<string, number>;
+  releasedImeis: number;
 };
 
 export type IntakeResult = {
@@ -612,10 +709,94 @@ export function useCreateOrder() {
   });
 }
 
+export function useUpdateOrderCustomer(orderId: number) {
+  const invalidate = useInvalidateAll();
+  return useMutation({
+    mutationFn: (customerId: number) =>
+      patch<OrderDetail>(`/orders/${orderId}`, { customerId }),
+    onSuccess: invalidate,
+  });
+}
+
+export function useDeleteOrder() {
+  const invalidate = useInvalidateAll();
+  return useMutation({
+    mutationFn: (orderId: number) =>
+      apiFetch<{ ok: true; releasedUnits: number }>(`/orders/${orderId}`, {
+        method: "DELETE",
+      }),
+    onSuccess: invalidate,
+  });
+}
+
+export function useAddOrderItem(orderId: number) {
+  const invalidate = useInvalidateAll();
+  return useMutation({
+    mutationFn: (values: {
+      phoneModelId: number;
+      quantity: number;
+      unitPrice: number;
+    }) => post<OrderDetail>(`/orders/${orderId}/items`, values),
+    onSuccess: invalidate,
+  });
+}
+
+export function useUpdateOrderItem(orderId: number) {
+  const invalidate = useInvalidateAll();
+  return useMutation({
+    mutationFn: (variables: {
+      itemId: number;
+      values: { quantity?: number; unitPrice?: number };
+    }) =>
+      patch<OrderDetail>(`/orders/${orderId}/items/${variables.itemId}`, variables.values),
+    onSuccess: invalidate,
+  });
+}
+
+export function useRemoveOrderItem(orderId: number) {
+  const invalidate = useInvalidateAll();
+  return useMutation({
+    mutationFn: (itemId: number) =>
+      apiFetch<OrderDetail>(`/orders/${orderId}/items/${itemId}`, {
+        method: "DELETE",
+      }),
+    onSuccess: invalidate,
+  });
+}
+
+/* ------------------------------------------------------------------ packing */
+
+export function usePackingOrders(filters: OrderFilters = {}, enabled = true) {
+  const params: QueryParams = {
+    q: filters.q,
+    dateFrom: filters.dateFrom,
+    dateTo: filters.dateTo,
+    page: filters.page,
+    pageSize: filters.pageSize,
+    sortBy: filters.sortBy,
+    sortDir: filters.sortDir,
+  };
+  return useQuery({
+    queryKey: ["packing-orders", params],
+    queryFn: () => apiFetch<Paged<PackingOrderSummary>>(`/packing/orders${qs(params)}`),
+    enabled,
+  });
+}
+
+export function usePackingOrder(id: number | null) {
+  return useQuery({
+    queryKey: ["packing-order", id],
+    queryFn: () => apiFetch<PackingOrderDetail>(`/packing/orders/${id}`),
+    enabled: id !== null && Number.isFinite(id),
+    retry: false,
+  });
+}
+
 export function useScanImei(orderId: number) {
   const invalidate = useInvalidateAll();
   return useMutation({
-    mutationFn: (imei: string) => post<OrderDetail>(`/orders/${orderId}/scan`, { imei }),
+    mutationFn: (imei: string) =>
+      post<PackingOrderDetail>(`/packing/orders/${orderId}/scan`, { imei }),
     onSuccess: invalidate,
   });
 }
@@ -624,7 +805,7 @@ export function useScanBatch(orderId: number) {
   const invalidate = useInvalidateAll();
   return useMutation({
     mutationFn: (imeis: string[]) =>
-      post<ScanBatchResponse>(`/orders/${orderId}/scan-batch`, { imeis }),
+      post<ScanBatchResponse>(`/packing/orders/${orderId}/scan-batch`, { imeis }),
     onSuccess: invalidate,
   });
 }
@@ -633,9 +814,10 @@ export function useUnscanImei(orderId: number) {
   const invalidate = useInvalidateAll();
   return useMutation({
     mutationFn: (inventoryItemId: number) =>
-      apiFetch<OrderDetail>(`/orders/${orderId}/items/${inventoryItemId}`, {
-        method: "DELETE",
-      }),
+      apiFetch<PackingOrderDetail>(
+        `/packing/orders/${orderId}/items/${inventoryItemId}`,
+        { method: "DELETE" },
+      ),
     onSuccess: invalidate,
   });
 }
@@ -643,7 +825,7 @@ export function useUnscanImei(orderId: number) {
 export function usePackOrder(orderId: number) {
   const invalidate = useInvalidateAll();
   return useMutation({
-    mutationFn: () => post<OrderDetail>(`/orders/${orderId}/pack`, {}),
+    mutationFn: () => post<PackingOrderDetail>(`/packing/orders/${orderId}/pack`, {}),
     onSuccess: invalidate,
   });
 }
@@ -784,6 +966,50 @@ export function useAuditLogs(filters: AuditFilters = {}, enabled = true) {
     queryKey: ["audit-logs", params],
     queryFn: () => apiFetch<Paged<AuditLogRow>>(`/audit-logs${qs(params)}`),
     enabled,
+  });
+}
+
+/* ---------------------------------------------------------------- database */
+
+export function useDatabaseTables(enabled = true) {
+  return useQuery({
+    queryKey: ["database-tables"],
+    queryFn: () => apiFetch<{ tables: DatabaseTableInfo[] }>("/admin/database/tables"),
+    enabled,
+  });
+}
+
+export function useDatabaseTable(
+  table: string | null,
+  filters: { page?: number; pageSize?: number; sortBy?: string; sortDir?: "asc" | "desc" } = {},
+  enabled = true,
+) {
+  const params: QueryParams = {
+    page: filters.page,
+    pageSize: filters.pageSize,
+    sortBy: filters.sortBy,
+    sortDir: filters.sortDir,
+  };
+  return useQuery({
+    queryKey: ["database-table", table, params],
+    queryFn: () =>
+      apiFetch<DatabaseTableData>(
+        `/admin/database/tables/${encodeURIComponent(table ?? "")}${qs(params)}`,
+      ),
+    enabled: enabled && Boolean(table),
+  });
+}
+
+export function useClearDatabaseData() {
+  const invalidate = useInvalidateAll();
+  return useMutation({
+    mutationFn: (values: {
+      target: "table" | "preset";
+      table?: string;
+      preset?: string;
+      confirmation: string;
+    }) => post<DatabaseClearResult>("/admin/database/clear", values),
+    onSuccess: invalidate,
   });
 }
 
