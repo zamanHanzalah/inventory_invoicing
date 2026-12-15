@@ -93,7 +93,7 @@ export default function Shipments() {
         title={canManage ? "Shipments" : "Active Shipments"}
         description={
           canManage
-            ? "Every delivery from a supplier. Open a shipment to add phone models and scan IMEIs into inventory, then mark it completed when every unit is scanned."
+            ? "Every delivery from a supplier. Open a shipment to add phone types and scan IMEIs into inventory, then mark it completed when every unit is scanned."
             : "Active shipments open for IMEI intake. Open a shipment, pick a phone model and scan each unit's IMEI."
         }
         actions={canManage ? <NewShipmentSheet /> : undefined}

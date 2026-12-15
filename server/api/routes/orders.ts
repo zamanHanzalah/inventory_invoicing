@@ -196,21 +196,22 @@ ordersRouter.post("/orders", (req, res) => {
   res.status(201).json(buildOrderDetail(created.id));
 });
 
+/**
+ * Stock-aware phone type options for the order item picker: only phone types
+ * with available in-stock IMEIs (in-stock minus units scanned into other open
+ * orders). `excludeOrderId` lets editing an order's own line see its full pool.
+ * Registered before `/orders/:id` so "item-options" is not parsed as an id.
+ */
+ordersRouter.get("/orders/item-options", (req, res) => {
+  const excludeOrderId = positiveIntParam(req.query.orderId);
+  res.json({ items: stockOptionsForOrder(excludeOrderId) });
+});
+
 ordersRouter.get("/orders/:id", (req, res) => {
   const id = parseId(req.params.id, "order id");
   const detail = buildOrderDetail(id);
   if (!detail) throw notFound(MESSAGES.orderNotFound, "ORDER_NOT_FOUND");
   res.json(detail);
-});
-
-/**
- * Stock-aware phone type options for the order item picker: only phone types
- * with available in-stock IMEIs (in-stock minus units scanned into other open
- * orders). `excludeOrderId` lets editing an order's own line see its full pool.
- */
-ordersRouter.get("/orders/item-options", (req, res) => {
-  const excludeOrderId = positiveIntParam(req.query.orderId);
-  res.json({ items: stockOptionsForOrder(excludeOrderId) });
 });
 
 ordersRouter.patch("/orders/:id", (req, res) => {

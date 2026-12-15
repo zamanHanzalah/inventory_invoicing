@@ -96,7 +96,7 @@ export function NewShipmentSheet() {
             New shipment
           </SheetTitle>
           <SheetDescription>
-            Pick the supplier who delivered the stock. You'll add phone models and
+            Pick the supplier who delivered the stock. You'll add phone types and
             IMEIs next.
           </SheetDescription>
         </SheetHeader>

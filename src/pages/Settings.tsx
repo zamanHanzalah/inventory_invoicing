@@ -16,12 +16,12 @@ const PERMISSIONS: Array<{ role: string; access: string }> = [
   {
     role: "Manager",
     access:
-      "Full workspace access: Dashboard, Inventory (Shipments, Phone Models, Inventory), Sales (Orders management, Packing, Invoices), Contacts (Customers, Suppliers), and Administration (Users, Audit Logs, Settings).",
+      "Full workspace access: Dashboard (with Pending Orders), Inventory (Shipments, Inventory), Sales (Orders management, Packing, Invoices), Contacts (Customers, Suppliers), and Administration (Users, Audit Logs, Settings).",
   },
   {
     role: "Employee",
     access:
-      "Dashboard work summary, Active Shipments (IMEI intake), read-only Inventory Search, and Packing (scan requested IMEIs into draft orders and mark packed). No Orders management, Invoices, Customers, Suppliers, Phone Models, Users, Audit Logs, Settings, or Database.",
+      "Dashboard work summary, Active Shipments (IMEI intake), read-only Inventory Search, and Packing (scan requested IMEIs into draft orders and mark packed). No Orders management, Invoices, Customers, Suppliers, Users, Audit Logs, Settings, or Database.",
   },
 ];
 

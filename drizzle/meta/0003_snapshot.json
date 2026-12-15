@@ -585,6 +585,13 @@
           "notNull": true,
           "autoincrement": false
         },
+        "packed_at": {
+          "name": "packed_at",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false,
+          "autoincrement": false
+        },
         "status": {
           "name": "status",
           "type": "text",
@@ -1064,6 +1071,6 @@
   "internal": {
     "indexes": {}
   },
-  "id": "af77d5fe-4f93-426c-8740-301e6d1b07af",
+  "id": "c5357b81-fc21-470a-b430-dd1fa20f4554",
   "prevId": "00000000-0000-0000-0000-000000000000"
 }

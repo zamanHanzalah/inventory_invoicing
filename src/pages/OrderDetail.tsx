@@ -288,6 +288,18 @@ export default function OrderDetail() {
     if (order) setCustomerId(order.customerId);
   }, [order?.id, order?.customerId]);
 
+  const options = itemOptions?.items ?? [];
+  const optionsById = new Map(options.map((option) => [option.id, option]));
+  const selectedMissing =
+    Boolean(modelId) && itemOptions !== undefined && !optionsById.has(Number(modelId));
+
+  useEffect(() => {
+    if (selectedMissing) {
+      setModelId("");
+      setStockNotice("That phone type no longer has enough stock.");
+    }
+  }, [selectedMissing]);
+
   if (isLoading) {
     return (
       <div className="space-y-4">
@@ -322,21 +334,10 @@ export default function OrderDetail() {
     );
   }
 
-  const options = itemOptions?.items ?? [];
-  const optionsById = new Map(options.map((option) => [option.id, option]));
   const selectedOption = modelId ? optionsById.get(Number(modelId)) : undefined;
   const isDraft = order.status === "draft";
   const isPacked = order.status === "packed";
   const isInvoiced = order.status === "invoiced";
-
-  // Keep the selected option in sync if its stock disappears after a refetch.
-  const selectedMissing = Boolean(modelId) && itemOptions !== undefined && !optionsById.has(Number(modelId));
-  useEffect(() => {
-    if (selectedMissing) {
-      setModelId("");
-      setStockNotice("That phone type no longer has enough stock.");
-    }
-  }, [selectedMissing]);
 
   const handleAddLine = async (event: React.FormEvent) => {
     event.preventDefault();

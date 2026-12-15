@@ -20,8 +20,6 @@ for (const file of [
   "drizzle/0000_auto.sql",
   "drizzle/0001_customers_auth.sql",
   "drizzle/0002_auto.sql",
-  "drizzle/0003_auto.sql",
-  "drizzle/0004_auto.sql",
   "drizzle/0003_shared_phone_types.sql",
 ]) {
   const sqlText = readFileSync(path.join(root, file), "utf8");

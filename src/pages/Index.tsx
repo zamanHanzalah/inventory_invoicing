@@ -140,7 +140,7 @@ export default function Index() {
           number: "01",
           title: "Receive",
           description:
-            "Log a shipment, add phone models, scan every IMEI.",
+            "Log a shipment, add phone types, scan every IMEI.",
           meta: receiveMeta,
           to: "/shipments",
           icon: Truck,

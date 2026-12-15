@@ -1,13 +1,19 @@
--- Migration 0003: shared phone types catalogue.
--- Hand-authored, data-preserving:
+-- Migration 0003: shared phone types catalogue + order packed timestamp.
+-- Hand-authored, data-preserving and FK-safe inside a single transaction
+-- (PRAGMA foreign_keys cannot be toggled inside a transaction, so child tables
+-- are rebuilt and dropped BEFORE phone_models, avoiding ON DELETE RESTRICT).
+--
 --   1. Merge phone_models with the same model_name (case-insensitive) into one shared type.
---   2. Recreate phone_models without shipment_id/unit_price (prices live on order_items).
---   3. Re-point inventory_items.phone_model_id to the surviving shared type.
---   4. Re-point order_items.phone_model_id, merging duplicate (order_id, phone_model_id)
---      lines by summing quantities and blending the unit price as a weighted average.
---   5. Rebuild shipment_phone_models links from the old phone_models.shipment_id.
+--   2. Rebuild phone_models without shipment_id/unit_price (prices live on order_items).
+--   3. Rebuild inventory_items / order_items pointing at the shared type; duplicate
+--      (order_id, phone_model_id) order lines are merged by summing quantities and
+--      blending unit_price as a quantity-weighted average.
+--   4. Rebuild shipment_phone_models from the old phone_models.shipment_id links.
+--   5. Add orders.packed_at (nullable) and backfill it from created_at for
+--      already-packed/invoiced orders.
+-- Indexes are created only after the old tables (and their indexes) are dropped,
+-- because SQLite index names are global.
 -- Never rewrites 0000-0002. Existing invoices/audit triggers are untouched.
--- (orders.packed_at is added by the generated 0004_auto.sql migration.)
 
 -- Map every old phone_model id to the surviving shared type id (lowest id per lower(trim(name))).
 CREATE TABLE `phone_model_map` (
@@ -41,9 +47,6 @@ WHERE pm.`id` = (
 )
 GROUP BY pm.`id`, trim(pm.`model_name`);
 --> statement-breakpoint
-CREATE UNIQUE INDEX `phone_models_model_name_unique` ON `phone_models_new` (`model_name`);
---> statement-breakpoint
--- Build order_items backup with mapped phone_model_id and merged duplicate lines.
 CREATE TABLE `order_items_new` (
   `id` integer PRIMARY KEY AUTOINCREMENT NOT NULL,
   `order_id` integer NOT NULL,
@@ -105,30 +108,27 @@ SELECT DISTINCT m.`shipment_id`, m.`new_id`, COALESCE(pm.`created_at`,
 FROM `phone_model_map` m
 LEFT JOIN `phone_models` pm ON pm.`id` = m.`old_id`;
 --> statement-breakpoint
--- Swap tables. Foreign keys are suspended around the rebuild so dropping
--- phone_models (referenced by inventory_items/order_items and the pre-existing
--- shipment_phone_models) never cascades. Rows were copied above; relations are
--- re-created on the renamed tables. This mirrors drizzle-kit's own SQLite
--- table-rebuild output (see 0003_auto.sql).
-PRAGMA foreign_keys=OFF;
---> statement-breakpoint
+-- Child tables first (no table references phone_models after these), then phone_models.
 DROP TABLE `order_items`;
 --> statement-breakpoint
 DROP TABLE `inventory_items`;
---> statement-breakpoint
-DROP TABLE `shipment_phone_models`;
 --> statement-breakpoint
 DROP TABLE `phone_models`;
 --> statement-breakpoint
 ALTER TABLE `phone_models_new` RENAME TO `phone_models`;
 --> statement-breakpoint
-ALTER TABLE `inventory_items_new` RENAME TO `inventory_items`;
---> statement-breakpoint
 ALTER TABLE `order_items_new` RENAME TO `order_items`;
+--> statement-breakpoint
+ALTER TABLE `inventory_items_new` RENAME TO `inventory_items`;
 --> statement-breakpoint
 ALTER TABLE `shipment_phone_models_new` RENAME TO `shipment_phone_models`;
 --> statement-breakpoint
-PRAGMA foreign_keys=ON;
+-- Re-create indexes now that old tables/indexes are gone.
+CREATE UNIQUE INDEX `phone_models_model_name_unique` ON `phone_models` (`model_name`);
+--> statement-breakpoint
+CREATE UNIQUE INDEX `order_items_order_model_unique` ON `order_items` (`order_id`,`phone_model_id`);
+--> statement-breakpoint
+CREATE INDEX `order_items_order_idx` ON `order_items` (`order_id`);
 --> statement-breakpoint
 CREATE UNIQUE INDEX `inventory_items_imei_unique` ON `inventory_items` (`imei`);
 --> statement-breakpoint
@@ -138,16 +138,15 @@ CREATE INDEX `inventory_items_order_idx` ON `inventory_items` (`order_id`);
 --> statement-breakpoint
 CREATE INDEX `inventory_items_model_idx` ON `inventory_items` (`phone_model_id`);
 --> statement-breakpoint
-CREATE INDEX `order_items_order_idx` ON `order_items` (`order_id`);
---> statement-breakpoint
-CREATE UNIQUE INDEX `order_items_order_model_unique` ON `order_items` (`order_id`,`phone_model_id`);
---> statement-breakpoint
 CREATE INDEX `shipment_phone_models_shipment_idx` ON `shipment_phone_models` (`shipment_id`);
 --> statement-breakpoint
 CREATE INDEX `shipment_phone_models_model_idx` ON `shipment_phone_models` (`phone_model_id`);
 --> statement-breakpoint
 CREATE UNIQUE INDEX `shipment_phone_models_unique` ON `shipment_phone_models` (`shipment_id`,`phone_model_id`);
 --> statement-breakpoint
-DROP TABLE `phone_model_map`;
+ALTER TABLE `orders` ADD `packed_at` text;
 --> statement-breakpoint
--- Note: orders.packed_at is added by the generated 0004_auto.sql migration.
+UPDATE `orders` SET `packed_at` = `created_at`
+WHERE `status` IN ('packed','invoiced') AND `packed_at` IS NULL;
+--> statement-breakpoint
+DROP TABLE `phone_model_map`;

@@ -289,7 +289,7 @@ test("employee role is limited to allowed screens and API routes", async ({
   await expect(page.getByText("IMEIs sold")).toHaveCount(0);
 
   // Direct URL access to restricted screens shows the forbidden panel.
-  for (const path of ["/orders", "/invoices", "/users", "/audit-logs", "/database", "/customers", "/suppliers", "/settings", "/models"]) {
+  for (const path of ["/orders", "/invoices", "/users", "/audit-logs", "/database", "/customers", "/suppliers", "/settings"]) {
     await page.goto(path);
     await expect(
       page.getByText("You don't have permission to view this page"),

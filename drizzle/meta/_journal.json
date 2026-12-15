@@ -27,20 +27,6 @@
       "idx": 3,
       "version": "6",
       "when": 1797340462662,
-      "tag": "0003_auto",
-      "breakpoints": true
-    },
-    {
-      "idx": 4,
-      "version": "6",
-      "when": 1797340464300,
-      "tag": "0004_auto",
-      "breakpoints": true
-    },
-    {
-      "idx": 5,
-      "version": "6",
-      "when": 1797400000000,
       "tag": "0003_shared_phone_types",
       "breakpoints": true
     }

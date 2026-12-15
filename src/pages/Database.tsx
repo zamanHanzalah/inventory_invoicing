@@ -64,7 +64,7 @@ const PRESETS: Array<{
     preset: "unused_stock",
     label: "Clear unused stock & records",
     description:
-      "Deletes in-stock IMEIs, unused phone models, unreferenced shipments and unused customers/suppliers.",
+      "Deletes in-stock IMEIs, unused phone types, unreferenced shipments and unused customers/suppliers.",
   },
   {
     preset: "safe_reset",
