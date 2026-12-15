@@ -20,7 +20,7 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { useAuth } from "@/lib/auth";
 import { useInventory, type InventoryStatus } from "@/lib/queries";
 import { useDebouncedValue } from "@/hooks/useDebouncedValue";
-import { formatDateOnly, formatMoney, shipmentLabel } from "@/lib/format";
+import { formatDateOnly, shipmentLabel } from "@/lib/format";
 import { cn } from "@/lib/utils";
 
 export default function Inventory() {
@@ -57,17 +57,7 @@ export default function Inventory() {
   const models = useMemo(() => data?.models ?? [], [data?.models]);
 
   const groupedModels = useMemo(() => {
-    const groups = new Map<string, { label: string; models: typeof models }>();
-    for (const model of models) {
-      const key = `${model.shipmentId}`;
-      const label = model.supplierName
-        ? `${model.supplierName} · ${formatDateOnly(model.shipmentDate)}`
-        : `${shipmentLabel(model.shipmentId)} · ${formatDateOnly(model.shipmentDate)}`;
-      const existing = groups.get(key);
-      if (existing) existing.models.push(model);
-      else groups.set(key, { label, models: [model] });
-    }
-    return Array.from(groups.values());
+    return [{ label: "Phone types", models }];
   }, [models]);
 
   const handleSort = (key: string) =>
@@ -206,7 +196,7 @@ export default function Inventory() {
             )}
           >
             <div className="overflow-x-auto">
-              <table className={cn("data-table", canManage ? "min-w-[920px]" : "min-w-[720px]")}>
+              <table className={cn("data-table", canManage ? "min-w-[860px]" : "min-w-[680px]")}>
                 <thead>
                   <tr>
                     <SortableHeader
@@ -223,16 +213,6 @@ export default function Inventory() {
                       sortDir={sort.sortDir}
                       onSort={handleSort}
                     />
-                    {canManage ? (
-                      <SortableHeader
-                        label="Unit price"
-                        sortKey="unitPrice"
-                        sortBy={sort.sortBy}
-                        sortDir={sort.sortDir}
-                        onSort={handleSort}
-                        align="right"
-                      />
-                    ) : null}
                     <SortableHeader
                       label="Status"
                       sortKey="status"
@@ -260,15 +240,14 @@ export default function Inventory() {
                         <p className="font-medium leading-snug">{item.modelName}</p>
                         <p className="mt-0.5 font-mono text-[11px] uppercase tracking-[0.1em] text-muted-foreground">
                           {item.supplierName ? `${item.supplierName} · ` : ""}
-                          {shipmentLabel(item.shipmentId)} ·{" "}
-                          {formatDateOnly(item.shipmentDate)}
+                          {item.shipmentId !== null
+                            ? shipmentLabel(item.shipmentId)
+                            : "No shipment"}
+                          {item.shipmentDate
+                            ? ` · ${formatDateOnly(item.shipmentDate)}`
+                            : ""}
                         </p>
                       </td>
-                      {canManage ? (
-                        <td className="num whitespace-nowrap">
-                          {item.unitPrice !== null ? formatMoney(item.unitPrice) : "—"}
-                        </td>
-                      ) : null}
                       <td>
                         <StatusChip status={item.status} />
                       </td>

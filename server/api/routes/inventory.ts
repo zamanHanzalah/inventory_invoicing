@@ -5,6 +5,7 @@ import {
   inventoryItems,
   orders,
   phoneModels,
+  shipmentPhoneModels,
   shipments,
   suppliers,
 } from "../../db/schema";
@@ -38,7 +39,9 @@ inventoryRouter.get("/inventory", requireAuth, (req, res) => {
       ? eq(inventoryItems.status, statusRaw)
       : undefined,
     modelId ? eq(inventoryItems.phoneModelId, modelId) : undefined,
-    shipmentId ? eq(phoneModels.shipmentId, shipmentId) : undefined,
+    shipmentId
+      ? sql`exists (select 1 from shipment_phone_models spm where spm.phone_model_id = ${inventoryItems.phoneModelId} and spm.shipment_id = ${shipmentId})`
+      : undefined,
     dateRangeFilter(inventoryItems.receivedAt, list),
   ]);
 
@@ -48,7 +51,6 @@ inventoryRouter.get("/inventory", requireAuth, (req, res) => {
     modelName: phoneModels.modelName,
     status: inventoryItems.status,
     soldAt: inventoryItems.soldAt,
-    ...(isManager ? { unitPrice: phoneModels.unitPrice } : {}),
   };
   const sort = resolveSort(sortColumns, req, "receivedAt", "desc");
 
@@ -59,6 +61,8 @@ inventoryRouter.get("/inventory", requireAuth, (req, res) => {
     .where(filters)
     .get();
 
+  // Origin shipment is derived from the shared phone type's link table
+  // (most recent linked shipment). Employees never see supplier details.
   const rows = db
     .select({
       id: inventoryItems.id,
@@ -69,16 +73,26 @@ inventoryRouter.get("/inventory", requireAuth, (req, res) => {
       orderId: inventoryItems.orderId,
       phoneModelId: inventoryItems.phoneModelId,
       modelName: phoneModels.modelName,
-      unitPrice: phoneModels.unitPrice,
-      shipmentId: phoneModels.shipmentId,
+      shipmentId: sql<number | null>`(
+        select spm.shipment_id from shipment_phone_models spm
+        where spm.phone_model_id = ${inventoryItems.phoneModelId}
+        order by spm.id desc limit 1
+      )`,
       supplierName: suppliers.name,
       shipmentDate: shipments.shipmentDate,
       orderNumber: orders.orderNumber,
     })
     .from(inventoryItems)
     .innerJoin(phoneModels, eq(phoneModels.id, inventoryItems.phoneModelId))
-    .innerJoin(shipments, eq(shipments.id, phoneModels.shipmentId))
-    .innerJoin(suppliers, eq(suppliers.id, shipments.supplierId))
+    .leftJoin(
+      shipments,
+      sql`${shipments.id} = (
+        select spm.shipment_id from shipment_phone_models spm
+        where spm.phone_model_id = ${inventoryItems.phoneModelId}
+        order by spm.id desc limit 1
+      )`,
+    )
+    .leftJoin(suppliers, eq(suppliers.id, shipments.supplierId))
     .leftJoin(orders, eq(orders.id, inventoryItems.orderId))
     .where(filters)
     .orderBy(
@@ -91,9 +105,9 @@ inventoryRouter.get("/inventory", requireAuth, (req, res) => {
 
   const items = rows.map((row) => ({
     ...row,
-    // Employees get a read-only stock view: no prices, supplier or order links.
-    unitPrice: isManager ? row.unitPrice : null,
+    // Employees get a read-only stock view: no supplier or order links.
     supplierName: isManager ? row.supplierName : null,
+    shipmentDate: isManager ? row.shipmentDate : null,
     orderId: isManager ? row.orderId : null,
     orderNumber: isManager ? row.orderNumber : null,
   }));
@@ -118,29 +132,23 @@ inventoryRouter.get("/inventory", requireAuth, (req, res) => {
     .innerJoin(suppliers, eq(suppliers.id, shipments.supplierId))
     .where(
       isManager
-        ? sql`exists (select 1 from phone_models pm where pm.shipment_id = ${shipments.id})`
+        ? sql`exists (select 1 from shipment_phone_models spm where spm.shipment_id = ${shipments.id})`
         : combine([
             eq(shipments.status, "active"),
-            sql`exists (select 1 from phone_models pm where pm.shipment_id = ${shipments.id})`,
+            sql`exists (select 1 from shipment_phone_models spm where spm.shipment_id = ${shipments.id})`,
           ]),
     )
     .orderBy(desc(shipments.shipmentDate), desc(shipments.id))
     .all();
 
-  // Model filter options are served here so employees never need the
-  // manager-only model catalogue endpoint.
+  // Phone type filter options come from the shared catalogue so employees
+  // never need the manager-only /models endpoint.
   const modelOptions = db
     .select({
       id: phoneModels.id,
       modelName: phoneModels.modelName,
-      shipmentId: phoneModels.shipmentId,
-      shipmentDate: shipments.shipmentDate,
-      supplierName: suppliers.name,
     })
     .from(phoneModels)
-    .innerJoin(shipments, eq(shipments.id, phoneModels.shipmentId))
-    .innerJoin(suppliers, eq(suppliers.id, shipments.supplierId))
-    .where(isManager ? undefined : eq(shipments.status, "active"))
     .orderBy(asc(phoneModels.modelName), asc(phoneModels.id))
     .all();
 
@@ -158,9 +166,9 @@ inventoryRouter.get("/inventory", requireAuth, (req, res) => {
     models: modelOptions.map((option) => ({
       id: option.id,
       modelName: option.modelName,
-      shipmentId: option.shipmentId,
-      shipmentDate: option.shipmentDate,
-      supplierName: isManager ? option.supplierName : null,
+      shipmentId: null,
+      shipmentDate: null,
+      supplierName: null,
     })),
   });
 });

@@ -4,6 +4,7 @@ import { db } from "../../db/client";
 import {
   inventoryItems,
   phoneModels,
+  shipmentPhoneModels,
   shipments,
   suppliers,
 } from "../../db/schema";
@@ -51,10 +52,10 @@ const shipmentListSelect = {
   supplierName: suppliers.name,
   notes: shipments.notes,
   status: shipments.status,
-  modelCount: sql<number>`(select count(*) from phone_models pm where pm.shipment_id = ${shipments.id})`,
-  totalUnits: sql<number>`(select count(*) from inventory_items ii inner join phone_models pm on pm.id = ii.phone_model_id where pm.shipment_id = ${shipments.id})`,
-  inStock: sql<number>`(select count(*) from inventory_items ii inner join phone_models pm on pm.id = ii.phone_model_id where pm.shipment_id = ${shipments.id} and ii.status = 'in_stock')`,
-  sold: sql<number>`(select count(*) from inventory_items ii inner join phone_models pm on pm.id = ii.phone_model_id where pm.shipment_id = ${shipments.id} and ii.status = 'sold')`,
+  modelCount: sql<number>`(select count(*) from shipment_phone_models spm where spm.shipment_id = ${shipments.id})`,
+  totalUnits: sql<number>`(select count(*) from inventory_items ii where ii.phone_model_id in (select spm.phone_model_id from shipment_phone_models spm where spm.shipment_id = ${shipments.id}))`,
+  inStock: sql<number>`(select count(*) from inventory_items ii where ii.status = 'in_stock' and ii.phone_model_id in (select spm.phone_model_id from shipment_phone_models spm where spm.shipment_id = ${shipments.id}))`,
+  sold: sql<number>`(select count(*) from inventory_items ii where ii.status = 'sold' and ii.phone_model_id in (select spm.phone_model_id from shipment_phone_models spm where spm.shipment_id = ${shipments.id}))`,
 };
 
 function mapShipmentRow<T extends Record<string, unknown>>(row: T) {
@@ -228,17 +229,17 @@ shipmentsRouter.get("/shipments/:id", (req, res) => {
     .select({
       id: phoneModels.id,
       modelName: phoneModels.modelName,
-      unitPrice: phoneModels.unitPrice,
       createdAt: phoneModels.createdAt,
       total: sql<number>`count(${inventoryItems.id})`,
       inStock: sql<number>`coalesce(sum(case when ${inventoryItems.status} = 'in_stock' then 1 else 0 end), 0)`,
       sold: sql<number>`coalesce(sum(case when ${inventoryItems.status} = 'sold' then 1 else 0 end), 0)`,
     })
-    .from(phoneModels)
+    .from(shipmentPhoneModels)
+    .innerJoin(phoneModels, eq(phoneModels.id, shipmentPhoneModels.phoneModelId))
     .leftJoin(inventoryItems, eq(inventoryItems.phoneModelId, phoneModels.id))
-    .where(eq(phoneModels.shipmentId, id))
+    .where(eq(shipmentPhoneModels.shipmentId, id))
     .groupBy(phoneModels.id)
-    .orderBy(asc(phoneModels.id))
+    .orderBy(asc(shipmentPhoneModels.id))
     .all();
 
   const items = db
@@ -252,8 +253,11 @@ shipmentsRouter.get("/shipments/:id", (req, res) => {
       phoneModelId: inventoryItems.phoneModelId,
     })
     .from(inventoryItems)
-    .innerJoin(phoneModels, eq(phoneModels.id, inventoryItems.phoneModelId))
-    .where(eq(phoneModels.shipmentId, id))
+    .innerJoin(
+      shipmentPhoneModels,
+      eq(shipmentPhoneModels.phoneModelId, inventoryItems.phoneModelId),
+    )
+    .where(eq(shipmentPhoneModels.shipmentId, id))
     .orderBy(asc(inventoryItems.imei))
     .all();
 
@@ -267,8 +271,6 @@ shipmentsRouter.get("/shipments/:id", (req, res) => {
     supplierEmail: isManager ? shipment.supplierEmail : null,
     models: models.map((model) => ({
       ...model,
-      // Employees can scan stock without seeing selling prices.
-      unitPrice: isManager ? model.unitPrice : null,
       total: Number(model.total),
       inStock: Number(model.inStock),
       sold: Number(model.sold),

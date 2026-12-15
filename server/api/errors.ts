@@ -108,6 +108,13 @@ export function translateSqliteError(error: unknown): AppError | null {
     if (message.includes("invoices.order_id")) {
       return conflict("This order already has an invoice.", "ORDER_ALREADY_INVOICED");
     }
+    if (message.includes("phone_models.model_name")) {
+      return conflict(
+        "That phone type already exists in the catalogue.",
+        "PHONE_TYPE_EXISTS",
+        "modelName",
+      );
+    }
     return conflict("This record already exists.", "UNIQUE_VIOLATION");
   }
 
@@ -115,7 +122,7 @@ export function translateSqliteError(error: unknown): AppError | null {
     if (message.includes("inventory_items_imei_format")) {
       return badRequest(MESSAGES.imeiFormat, "imei");
     }
-    if (message.includes("phone_models_price_range") || message.includes("order_items_price_range")) {
+    if (message.includes("order_items_price_range")) {
       return badRequest("Unit price must be greater than 0 and at most 10,000.", "unitPrice");
     }
     if (message.includes("phone_models_name_length")) {

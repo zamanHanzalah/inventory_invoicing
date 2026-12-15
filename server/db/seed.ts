@@ -8,6 +8,7 @@ import {
   orderItems,
   orders,
   phoneModels,
+  shipmentPhoneModels,
   shipments,
   suppliers,
   users,
@@ -116,17 +117,17 @@ export function seedIfEmpty(db: Db): void {
   const catalogue = [
     {
       modelName: "iPhone 14 Pro Max 128g Red",
-      unitPrice: 749,
+      sellingPrice: 749,
       imeis: imeiSeries("359123450", 1, 5),
     },
     {
       modelName: "iPhone 13 128g Midnight",
-      unitPrice: 529,
+      sellingPrice: 529,
       imeis: imeiSeries("359123451", 1, 4),
     },
     {
       modelName: "Galaxy S23 256g Cream",
-      unitPrice: 619,
+      sellingPrice: 619,
       imeis: imeiSeries("359123452", 1, 3),
     },
   ];
@@ -169,18 +170,24 @@ export function seedIfEmpty(db: Db): void {
       .returning()
       .get();
 
-    const modelRows = catalogue.map((entry) =>
-      tx
+    const modelRows = catalogue.map((entry) => {
+      const model = tx
         .insert(phoneModels)
         .values({
-          shipmentId: shipment.id,
           modelName: entry.modelName,
-          unitPrice: entry.unitPrice,
           createdAt: nowIso,
         })
         .returning()
-        .get(),
-    );
+        .get();
+      tx.insert(shipmentPhoneModels)
+        .values({
+          shipmentId: shipment.id,
+          phoneModelId: model.id,
+          createdAt: nowIso,
+        })
+        .run();
+      return model;
+    });
 
     for (let i = 0; i < catalogue.length; i += 1) {
       tx.insert(inventoryItems)
@@ -241,7 +248,7 @@ export function seedIfEmpty(db: Db): void {
             orderId: order.id,
             phoneModelId: model.id,
             quantity: 1,
-            unitPrice: model.unitPrice,
+            unitPrice: catalogue[line.modelIndex].sellingPrice,
           })
           .run();
       }

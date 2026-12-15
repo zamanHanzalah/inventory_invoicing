@@ -672,7 +672,7 @@ packingRouter.post("/packing/orders/:id/pack", (req, res) => {
       }
   
       tx.update(orders)
-      .set({ status: "packed" })
+      .set({ status: "packed", packedAt: new Date().toISOString() })
       .where(eq(orders.id, orderId))
       .run();
   });

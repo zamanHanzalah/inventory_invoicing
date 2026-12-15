@@ -24,7 +24,6 @@ import Database from "./pages/Database";
 import Inventory from "./pages/Inventory";
 import Customers from "./pages/Customers";
 import Suppliers from "./pages/Suppliers";
-import Models from "./pages/Models";
 import Invoices from "./pages/Invoices";
 import Users from "./pages/Users";
 import AuditLogs from "./pages/AuditLogs";
@@ -62,14 +61,6 @@ const App = () => (
               <Route path="/" element={<Index />} />
               <Route path="/shipments" element={<Shipments />} />
               <Route path="/shipments/:id" element={<ShipmentDetail />} />
-              <Route
-                path="/models"
-                element={
-                  <RequireRole roles={MANAGER_ROLES}>
-                    <Models />
-                  </RequireRole>
-                }
-              />
               <Route
                 path="/orders"
                 element={

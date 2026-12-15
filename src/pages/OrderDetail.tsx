@@ -24,8 +24,8 @@ import {
   useAddOrderItem,
   useDeleteOrder,
   useInvoiceOrder,
-  useModelCatalogue,
   useOrder,
+  useOrderItemOptions,
   useRemoveOrderItem,
   useUpdateOrderCustomer,
   useUpdateOrderItem,
@@ -33,12 +33,7 @@ import {
   type OrderLine,
   type PackedUnit,
 } from "@/lib/queries";
-import {
-  formatDateTimeWithTime,
-  formatMoney,
-  plural,
-  shipmentLabel,
-} from "@/lib/format";
+import { formatDateTimeWithTime, formatMoney, plural } from "@/lib/format";
 import {
   MAX_ORDER_QUANTITY,
   MAX_UNIT_PRICE,
@@ -51,6 +46,7 @@ function OrderLineCard({
   status,
   saving,
   removing,
+  availableStock,
   onSave,
   onRemove,
 }: {
@@ -59,6 +55,7 @@ function OrderLineCard({
   status: OrderDetailData["status"];
   saving: boolean;
   removing: boolean;
+  availableStock: number | undefined;
   onSave: (
     itemId: number,
     values: { quantity?: number; unitPrice?: number },
@@ -81,13 +78,15 @@ function OrderLineCard({
     Number.isInteger(parsedQuantity) &&
     parsedQuantity >= 1 &&
     parsedQuantity <= MAX_ORDER_QUANTITY;
+  const exceedsStock =
+    availableStock !== undefined && parsedQuantity > availableStock;
   const priceValid =
     Number.isFinite(parsedPrice) && parsedPrice > 0 && parsedPrice <= MAX_UNIT_PRICE;
   const changedQuantity =
     canEditQuantity && parsedQuantity !== line.quantity;
   const changedPrice = canEditPrice && parsedPrice !== line.unitPrice;
   const dirty = changedQuantity || changedPrice;
-  const canSave = dirty && quantityValid && priceValid;
+  const canSave = dirty && quantityValid && !exceedsStock && priceValid;
   const canRemove = status === "draft" && line.assignedQuantity === 0;
   const lineUnits = units.filter((unit) => unit.phoneModelId === line.phoneModelId);
   const progress = line.quantity > 0 ? line.assignedQuantity / line.quantity : 0;
@@ -170,6 +169,11 @@ function OrderLineCard({
             onChange={(event) => setQuantity(event.target.value)}
             className="input-mono h-11 rounded-2xl border-border bg-card px-3"
           />
+          {canEditQuantity && availableStock !== undefined ? (
+            <p className="mt-1.5 text-[12px] text-muted-foreground">
+              Max available: {availableStock}
+            </p>
+          ) : null}
         </div>
         <div>
           <label
@@ -211,6 +215,12 @@ function OrderLineCard({
       {!quantityValid && canEditQuantity ? (
         <p className="field-error mt-2 text-[13px]">
           Quantity must be a whole number between 1 and {MAX_ORDER_QUANTITY}.
+        </p>
+      ) : null}
+      {exceedsStock && canEditQuantity ? (
+        <p className="field-error mt-2 text-[13px]">
+          Only {availableStock} unit{availableStock === 1 ? "" : "s"} of this phone
+          type {availableStock === 1 ? "is" : "are"} available in stock.
         </p>
       ) : null}
       {!priceValid && canEditPrice ? (
@@ -257,7 +267,7 @@ export default function OrderDetail() {
   const validId = Number.isFinite(orderId) ? orderId : null;
 
   const { data: order, isLoading, isError, error } = useOrder(validId);
-  const { data: catalogue } = useModelCatalogue();
+  const { data: itemOptions } = useOrderItemOptions(validId);
   const addItem = useAddOrderItem(validId ?? 0);
   const updateItem = useUpdateOrderItem(validId ?? 0);
   const removeItem = useRemoveOrderItem(validId ?? 0);
@@ -272,6 +282,7 @@ export default function OrderDetail() {
   const [deleteOpen, setDeleteOpen] = useState(false);
   const [savingLineId, setSavingLineId] = useState<number | null>(null);
   const [removingLineId, setRemovingLineId] = useState<number | null>(null);
+  const [stockNotice, setStockNotice] = useState<string | null>(null);
 
   useEffect(() => {
     if (order) setCustomerId(order.customerId);
@@ -311,13 +322,25 @@ export default function OrderDetail() {
     );
   }
 
-  const models = catalogue?.items ?? [];
+  const options = itemOptions?.items ?? [];
+  const optionsById = new Map(options.map((option) => [option.id, option]));
+  const selectedOption = modelId ? optionsById.get(Number(modelId)) : undefined;
   const isDraft = order.status === "draft";
   const isPacked = order.status === "packed";
   const isInvoiced = order.status === "invoiced";
 
+  // Keep the selected option in sync if its stock disappears after a refetch.
+  const selectedMissing = Boolean(modelId) && itemOptions !== undefined && !optionsById.has(Number(modelId));
+  useEffect(() => {
+    if (selectedMissing) {
+      setModelId("");
+      setStockNotice("That phone type no longer has enough stock.");
+    }
+  }, [selectedMissing]);
+
   const handleAddLine = async (event: React.FormEvent) => {
     event.preventDefault();
+    setStockNotice(null);
     const parsed = orderItemFormSchema.safeParse({
       phoneModelId: modelId,
       quantity,
@@ -325,6 +348,22 @@ export default function OrderDetail() {
     });
     if (!parsed.success) {
       toast.error(parsed.error.issues[0]?.message ?? "Check the item details.");
+      return;
+    }
+    const chosen = optionsById.get(Number(parsed.data.phoneModelId));
+    if (!chosen) {
+      const message =
+        "That phone type no longer has enough stock. Pick another type or lower the quantity.";
+      setStockNotice(message);
+      toast.error(message);
+      return;
+    }
+    if (Number(parsed.data.quantity) > chosen.availableStock) {
+      const message = `Only ${chosen.availableStock} unit${
+        chosen.availableStock === 1 ? "" : "s"
+      } of "${chosen.modelName}" are available in stock.`;
+      setStockNotice(message);
+      toast.error(message);
       return;
     }
     try {
@@ -338,9 +377,11 @@ export default function OrderDetail() {
       setQuantity("");
       setUnitPrice("");
     } catch (err) {
-      toast.error(
-        err instanceof ApiError ? err.message : "Could not add the requested item.",
-      );
+      const message =
+        err instanceof ApiError ? err.message : "Could not add the requested item.";
+      const status = err instanceof ApiError ? err.status : 0;
+      if (status === 409) setStockNotice(message);
+      toast.error(message);
     }
   };
 
@@ -500,7 +541,7 @@ export default function OrderDetail() {
                 title="No requested items yet"
                 description={
                   isDraft
-                    ? "Add the phone models, quantities and selling prices this order needs before it can be packed."
+                    ? "Add the in-stock phone types, quantities and selling prices this order needs before it can be packed."
                     : "This order has no requested items."
                 }
               />
@@ -514,6 +555,7 @@ export default function OrderDetail() {
                     status={order.status}
                     saving={savingLineId === line.id}
                     removing={removingLineId === line.id}
+                    availableStock={optionsById.get(line.phoneModelId)?.availableStock}
                     onSave={handleSaveLine}
                     onRemove={handleRemoveLine}
                   />
@@ -529,8 +571,9 @@ export default function OrderDetail() {
                 Add a phone model
               </h2>
               <p className="mt-1 text-[14px] leading-relaxed text-muted-foreground">
-                Choose a model, enter the requested quantity, and type the selling
-                price manually. Prices are not copied from the model catalogue.
+                Choose an in-stock phone type, enter the requested quantity, and type
+                the selling price manually. Prices are not copied from the phone type
+                catalogue.
               </p>
               <form
                 onSubmit={(event) => void handleAddLine(event)}
@@ -539,24 +582,28 @@ export default function OrderDetail() {
               >
                 <div>
                   <label htmlFor="new-order-model" className="eyebrow mb-1.5 block text-[11px]">
-                    Phone model
+                    Phone type
                   </label>
                   <select
                     id="new-order-model"
                     value={modelId}
-                    onChange={(event) => setModelId(event.target.value)}
+                    onChange={(event) => {
+                      setModelId(event.target.value);
+                      setStockNotice(null);
+                    }}
                     className="h-11 w-full rounded-2xl border border-border bg-card px-3.5 text-[15px] focus:outline-none focus:ring-2 focus:ring-ring"
                   >
-                    <option value="">Select a model…</option>
-                    {models.map((model) => (
-                      <option key={model.id} value={String(model.id)}>
-                        {model.modelName} · {shipmentLabel(model.shipmentId)}
+                    <option value="">Select a phone type…</option>
+                    {options.map((option) => (
+                      <option key={option.id} value={String(option.id)}>
+                        {option.modelName} — {option.availableStock} available
                       </option>
                     ))}
                   </select>
-                  {models.length === 0 ? (
+                  {options.length === 0 ? (
                     <p className="mt-1.5 text-[13px] text-muted-foreground">
-                      No phone models exist yet. Add a model to a shipment first.
+                      No phone types have available stock. Receive stock or release
+                      scanned units first.
                     </p>
                   ) : null}
                 </div>
@@ -573,6 +620,11 @@ export default function OrderDetail() {
                     onChange={(event) => setQuantity(event.target.value)}
                     className="input-mono h-11 rounded-2xl border-border bg-card px-3"
                   />
+                  {selectedOption ? (
+                    <p className="mt-1.5 text-[12px] text-muted-foreground">
+                      Max available: {selectedOption.availableStock}
+                    </p>
+                  ) : null}
                 </div>
                 <div>
                   <label htmlFor="new-order-price" className="eyebrow mb-1.5 block text-[11px]">
@@ -606,6 +658,11 @@ export default function OrderDetail() {
                   Add item
                 </Button>
               </form>
+              {stockNotice ? (
+                <p className="mt-3 rounded-xl border border-destructive/30 bg-destructive/5 px-3 py-2 text-[13px] text-destructive">
+                  {stockNotice}
+                </p>
+              ) : null}
             </section>
           ) : null}
         </div>

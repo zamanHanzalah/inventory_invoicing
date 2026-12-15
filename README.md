@@ -37,8 +37,8 @@ npm run dev        # http://localhost:8080 — UI + API in one process
 - Generic login failure message: `Invalid username or password.`
 - **Roles:**
   - `admin` — everything a manager can do, **plus** the admin-only **Database** console (`/database`, `/api/admin/database/*`): inspect every table and safely clear operational data. Managers and employees get `403` from all database endpoints.
-  - `manager` — full operational access: **Inventory** (Shipments, Phone Models, Inventory), **Sales** (Orders management, Packing, Invoices), **Contacts** (Customers, Suppliers) and **Administration** (Users, Audit Logs, Settings). Managers create shipments, add phone models/prices, complete or re-activate shipments, create orders and define requested items with manual selling prices, and generate invoices.
-  - `employee` — **Dashboard** (limited work summary: units in stock, active shipments, draft orders to pack), **Active Shipments** (single/bulk IMEI intake on active shipments only), **Inventory Search** (read-only, no prices/supplier/order data) and **Packing** (scan requested IMEIs into draft orders, remove mis-scans, mark packed when every requested unit is assigned). Employees cannot access Orders management, Invoices, Customers, Suppliers, Phone Models, Users, Audit Logs, Settings or Database — on the UI or the API. Employee responses are sanitized: no selling prices, totals, invoice data, customer contact details or supplier identities.
+  - `manager` — full operational access: **Inventory** (Shipments, Inventory), **Sales** (Orders management, Packing, Invoices), **Contacts** (Customers, Suppliers) and **Administration** (Users, Audit Logs, Settings). Managers create shipments, add phone types inline while receiving (shared catalogue, no selling price on shipments), complete or re-activate shipments, create orders and define requested items (in-stock phone types only) with manual selling prices, and generate invoices. The manager dashboard shows a **Pending Orders** to-do list (packed orders awaiting invoicing + draft orders still to pack).
+  - `employee` — **Dashboard** (limited work summary: units in stock, active shipments, draft orders to pack), **Active Shipments** (single/bulk IMEI intake on active shipments only), **Inventory Search** (read-only, no prices/supplier/order data) and **Packing** (scan requested IMEIs into draft orders, remove mis-scans, mark packed when every requested unit is assigned). Employees cannot access Orders management, Invoices, Customers, Suppliers, Users, Audit Logs, Settings or Database — on the UI or the API. Employee responses are sanitized: no selling prices, totals, invoice data, customer contact details or supplier identities.
 - **Navigation:** role-specific. Employees see Dashboard → Inventory group (**Active Shipments**, **Inventory Search**) → standalone **Packing**. Managers see Dashboard → Inventory → Sales → Contacts → Administration groups. Admins see the same as managers plus a **Database** item at the bottom. A categorized, collapsible deep-teal sidebar on desktop (collapsed state remembered in `localStorage`) and a hamburger-driven Sheet drawer on mobile. Forbidden links/categories are hidden per role.
 - Permissions are enforced **on the server** for every route (403 when not allowed) as well as in the navigation/routes (`RequireRole` renders an access-restricted panel). Hidden links are not a security boundary. Unauthorized API attempts write a `permission_denied` audit entry with the method, path, actual role and required roles.
 - **Users screen (admin/manager):** create accounts, change roles, activate/deactivate accounts, reset passwords. You cannot deactivate or change your own role, and at least one active admin must remain. Every user can change their own password from the account menu.
@@ -54,7 +54,8 @@ Schema: `server/db/schema.ts` · Migrations: `drizzle/` · Config: `drizzle.conf
 | `suppliers` | Supplier directory |
 | `users` | Sign-in accounts: username, bcrypt hash, role (`admin`/`manager`/`employee`), active flag |
 | `shipments` | Delivery header: date, supplier FK, notes, status (`active`/`completed`) |
-| `phone_models` | Catalogue of models per shipment with unit price |
+| `phone_models` | Shared phone type catalogue: unique `model_name`, no price (prices live on order items) |
+| `shipment_phone_models` | Many-to-many link: which phone types were received on each shipment |
 | `inventory_items` | One row per IMEI — the unit-level stock ledger |
 | `orders` | Customer orders (`draft` → `packed` → `invoiced`) with customer FK |
 | `order_items` | Requested line per model in an order: `quantity` = requested units, `unit_price` = manually entered selling price (assigned IMEIs are counted from `inventory_items.order_id`) |
@@ -66,7 +67,8 @@ Schema: `server/db/schema.ts` · Migrations: `drizzle/` · Config: `drizzle.conf
 - `customers` / `suppliers`: non-empty name; optional email must look like an address
 - `shipments`: valid date; supplier FK; `status IN ('active','completed')` (defaults to `active`)
 - `users`: unique username; valid role; non-empty username and password hash
-- `phone_models`: `unit_price > 0 AND <= 10000`; model name 1–100 chars
+- `phone_models`: unique model name (case-insensitive reuse in app logic); model name 1–100 chars; no price column
+- `shipment_phone_models`: unique `(shipment_id, phone_model_id)` pair; both FKs cascade
 - `inventory_items`: `imei` unique, exactly 15 digits; `status IN ('in_stock','sold')`; status/order consistency (`in_stock` ⇔ no order, `sold` ⇔ has order)
 - `orders`: `order_number` unique; `status IN ('draft','packed','invoiced')`; customer FK is `ON DELETE RESTRICT`
 - `order_items`: `quantity > 0`; `unit_price > 0 AND <= 10000`; unique `(order_id, phone_model_id)`
@@ -82,15 +84,17 @@ Migrations are applied automatically on every dev-server boot (`server/db/migrat
 
 **1. Receive a shipment (admin/manager creates; all roles intake into active shipments)**
 - Shipment date is required and cannot be in the future; supplier is chosen from the supplier directory (searchable picker with inline quick-add for admins/managers).
-- Phone model name is required (max 100 chars); unit price must be > 0 and ≤ 10,000. Adding/deleting models is admin/manager only and is blocked on completed shipments.
+- Phone types are created **inline while receiving a shipment** by name only (required, max 100 chars — no price). Typing the name of an existing phone type reuses it (case-insensitive) and links it to this shipment; phone types are a shared catalogue reused across shipments, inventory and orders. Adding/deleting types is admin/manager only; linking/creating is blocked on completed shipments, and a type can only be deleted when no inventory item or order line references it. There is no separate Phone Models page.
 - Shipments start `active`. Managers can switch them to `completed` (closed to intake and hidden from employees) and re-activate them later; the UI asks for confirmation. Completed shipments remain available to managers under the Completed tab with all stock data retained.
 - Employees only see active shipments; direct access to a completed shipment returns `403` (and is audit-logged). A manager trying to add/edit stock on a completed shipment gets `409 SHIPMENT_COMPLETED`.
 - IMEIs must be exactly 15 digits, numeric only, and unique across the whole inventory. Spaces/dashes from scanners are stripped. Hardware scanners work as keyboards (Enter submits). Single scans report errors via HTTP (400/409); bulk pastes (one per line) return a per-line result list. Each intake action (single or bulk) creates one audit entry; bulk entries carry the complete accepted IMEI list.
 
 **2. Plan an order — Orders management (admin/manager only)**
 - Order number is required and unique (`ORD-YYYYMMDD-001` suggested; editable). Customer is chosen from the customer directory (searchable picker with inline quick-add).
-- `/orders` is the manager order list (status/date/search filters, planned vs scanned counts, totals, invoice links, **New order**). `/orders/:id` is the manager detail page: **Requested items** editor (model + requested quantity + manually typed selling price — never auto-filled from the catalogue), delete order (draft/packed only; releases assigned IMEIs), **Open packing view** while draft, **Generate invoice** when packed, **View invoice** when invoiced.
+- `/orders` is the manager order list (status/date/search filters, planned vs scanned counts, totals, invoice links, **New order**). `/orders/:id` is the manager detail page: **Requested items** editor (in-stock phone type + requested quantity + manually typed selling price — never auto-filled from the catalogue), delete order (draft/packed only; releases assigned IMEIs), **Open packing view** while draft, **Generate invoice** when packed, **View invoice** when invoiced.
+- **In-stock-only selection:** the item picker (`GET /orders/item-options`) lists only phone types with available stock > 0, showing `name — N available`. `available = in-stock IMEIs − units already scanned into other open (draft/packed) orders` (nothing is reserved by draft requests — only scanned/sold units count as allocated). When no types have stock an inline message explains so. The quantity input shows the max available, and the client blocks submitting more than available. Server-side validation also rejects adding a 0-stock type (`409 ORDER_ITEM_NO_STOCK`) or requesting more than available (`409 ORDER_ITEM_INSUFFICIENT_STOCK`) on both add-item and quantity-change, so stock that changes mid-selection is caught with a clear message.
 - `order_items.quantity` is the **requested** quantity. Lines can be added/removed and quantity changed only while `draft`; a line's quantity is locked once IMEIs are scanned against it (release them in Packing first) and the line cannot be removed while units are assigned. The selling price stays editable until the order is invoiced.
+- Packing an order stamps `orders.packed_at`, shown on the manager dashboard's Pending Orders list (`created_at` is the fallback).
 
 **3. Pack an order — Packing (all roles; employees only draft orders)**
 - `/packing` is the fulfillment queue of `draft` orders with requested-vs-scanned progress. `/packing/:id` shows the requested models checklist, the scanner and each scanned IMEI (with a remove control for mis-scans). Employees never see prices or totals here.
@@ -140,30 +144,31 @@ All routes except `/health` and `/auth/login` require a signed-in session. `M` =
 | POST | `/users/:id/password` | Reset a password (M) |
 | GET | `/audit-logs` | Search/filter audit trail (M, read-only) |
 | GET / POST | `/shipments` | List with counts (employees: `active` only, supplier hidden, supplier filter/sort ignored) / create (M) |
-| GET | `/shipments/:id` | Shipment with models and their IMEIs (employees: active only, 403 otherwise; supplier + prices hidden) |
+| GET | `/shipments/:id` | Shipment with its linked phone types and their IMEIs (employees: active only, 403 otherwise; supplier hidden) |
 | PATCH | `/shipments/:id/status` | Change shipment `active` ↔ `completed` (M) |
-| POST | `/shipments/:id/models` | Add a phone model to an active shipment (M) |
-| GET | `/models` | Model catalogue with stock counts (M) |
-| DELETE | `/models/:id` | Delete model if shipment is active and model has no IMEIs/orders (M) |
-| GET | `/models/:id/imeis` | List IMEIs (M) |
-| POST | `/models/:id/imeis` | Add one or many IMEIs to a model on an active shipment (*); one grouped `inventory.intake` audit row |
-| GET / POST | `/orders` | Manager order list with planned/scanned counts and totals / create order (M) |
+| POST | `/shipments/:id/models` | Create-or-reuse a shared phone type by name (`{ modelName }` only, no price) and link it to an active shipment (M) |
+| GET | `/models` | Shared phone type catalogue with stock counts (M; UI page removed, endpoint used for catalogue/stock helpers) |
+| DELETE | `/models/:id` | Delete a shared phone type only when no inventory item or order line references it; removes shipment links (M) |
+| GET | `/models/:id/imeis` | List IMEIs for a phone type (M) |
+| POST | `/models/:id/imeis` | Add one or many IMEIs to a phone type linked to an active shipment; optional `shipmentId` selects the link (*); one grouped `inventory.intake` audit row |
+| GET / POST | `/orders` | Manager order list with planned/scanned counts, totals and `packedAt` / create order (M) |
 | GET | `/orders/next-number` | Suggest the next `ORD-YYYYMMDD-NNN` (M) |
+| GET | `/orders/item-options` | In-stock-only phone type options for the item picker with `availableStock` (minus units in other open orders); optional `orderId` (M) |
 | GET | `/orders/:id` | Order, requested lines (assigned/remaining), scanned units and customer details (M) |
 | PATCH / DELETE | `/orders/:id` | Change customer (draft only, no scanned units) / delete draft or packed order releasing IMEIs (M) |
-| POST | `/orders/:id/items` | Add a requested item `{ phoneModelId, quantity, unitPrice }` (draft only) (M) |
-| PATCH / DELETE | `/orders/:id/items/:itemId` | Edit manual unit price until invoiced; edit quantity only while draft and no IMEIs scanned; delete only while draft and no IMEIs scanned (M) |
+| POST | `/orders/:id/items` | Add a requested item `{ phoneModelId, quantity, unitPrice }` (draft only); rejects with `409` when the type has no stock or `quantity` exceeds available stock (M) |
+| PATCH / DELETE | `/orders/:id/items/:itemId` | Edit manual unit price until invoiced; edit quantity only while draft and no IMEIs scanned (validated against available stock, `409` on shortage); delete only while draft and no IMEIs scanned (M) |
 | GET | `/packing/orders` | Draft packing queue with planned vs assigned progress (*) |
 | GET | `/packing/orders/:id` | Packing detail: requested lines + assigned units (employees: draft only, 403 otherwise; no prices) (*) |
 | POST | `/packing/orders/:id/scan` | Scan one requested IMEI into a draft order (*) |
 | POST | `/packing/orders/:id/scan-batch` | Scan many IMEIs (transactional, per-line results) (*) |
 | DELETE | `/packing/orders/:id/items/:inventoryItemId` | Unscan an IMEI back to stock (*) |
-| POST | `/packing/orders/:id/pack` | `draft` → `packed`; requires exact requested totals (*) |
+| POST | `/packing/orders/:id/pack` | `draft` → `packed` (sets `packed_at`); requires exact requested totals (*) |
 | POST | `/orders/:id/invoice` | `packed` → `invoiced`; creates invoice, returns payload (M) |
 | GET | `/orders/:id/invoice` | Invoice payload (only when invoiced) (M) |
 | GET | `/invoices` | Invoice register with search/date/sort/pagination (M) |
 | GET | `/inventory` | Search/filter IMEI stock ledger, paginated (employees: sanitized rows, no price/supplier/order fields, price sort ignored; `models` filter options included) |
-| GET | `/admin/database/tables` | All 10 tables with row counts and clearable/protected metadata (A) |
+| GET | `/admin/database/tables` | All application tables (including `shipment_phone_models`) with row counts and clearable/protected metadata (A) |
 | GET | `/admin/database/tables/:table` | Whitelisted, paginated read-only table preview; `users.password_hash` returns `[redacted]` (A) |
 | POST | `/admin/database/clear` | Clear a table or preset after typing `CLEAR DATA`; protected tables return `403 TABLE_PROTECTED`; logs `database.clear` / `database.reset` (A) |
 

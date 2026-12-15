@@ -26,6 +26,7 @@ import {
   parseId,
 } from "../errors";
 import { buildOrderDetail } from "../orderData";
+import { availableInStockForType, stockOptionsForOrder } from "../stock";
 import { logAudit } from "../audit";
 import { currentUser, requireAuth, requireManager } from "../middleware/auth";
 import {
@@ -95,6 +96,7 @@ ordersRouter.get("/orders", (req, res) => {
       customerPhone: customers.phone,
       customerEmail: customers.email,
       createdAt: orders.createdAt,
+      packedAt: orders.packedAt,
       status: orders.status,
       invoiceNumber: invoices.invoiceNumber,
       itemCount: sql<number>`coalesce((select sum(quantity) from order_items where order_items.order_id = ${orders.id}), 0)`,
@@ -199,6 +201,16 @@ ordersRouter.get("/orders/:id", (req, res) => {
   const detail = buildOrderDetail(id);
   if (!detail) throw notFound(MESSAGES.orderNotFound, "ORDER_NOT_FOUND");
   res.json(detail);
+});
+
+/**
+ * Stock-aware phone type options for the order item picker: only phone types
+ * with available in-stock IMEIs (in-stock minus units scanned into other open
+ * orders). `excludeOrderId` lets editing an order's own line see its full pool.
+ */
+ordersRouter.get("/orders/item-options", (req, res) => {
+  const excludeOrderId = positiveIntParam(req.query.orderId);
+  res.json({ items: stockOptionsForOrder(excludeOrderId) });
 });
 
 ordersRouter.patch("/orders/:id", (req, res) => {
@@ -335,6 +347,22 @@ ordersRouter.post("/orders/:id/items", (req, res) => {
     throw conflict(MESSAGES.orderItemDuplicate, "ORDER_ITEM_DUPLICATE", "phoneModelId");
   }
 
+  const available = availableInStockForType(model.id, orderId);
+  if (available <= 0) {
+    throw conflict(
+      `No in-stock units of "${model.modelName}" are available.`,
+      "ORDER_ITEM_NO_STOCK",
+      "phoneModelId",
+    );
+  }
+  if (input.quantity > available) {
+    throw conflict(
+      `Only ${available} unit${available === 1 ? "" : "s"} of "${model.modelName}" are available in stock.`,
+      "ORDER_ITEM_INSUFFICIENT_STOCK",
+      "quantity",
+    );
+  }
+
   const created = db
     .insert(orderItems)
     .values({
@@ -416,6 +444,19 @@ ordersRouter.patch("/orders/:id/items/:itemId", (req, res) => {
 
   const nextQuantity = input.quantity ?? line.quantity;
   const nextUnitPrice = input.unitPrice ?? line.unitPrice;
+
+  if (input.quantity !== undefined) {
+    const available = availableInStockForType(line.phoneModelId, orderId);
+    if (nextQuantity > available) {
+      throw conflict(
+        available <= 0
+          ? `No in-stock units of "${line.modelName}" are available.`
+          : `Only ${available} unit${available === 1 ? "" : "s"} of "${line.modelName}" are available in stock.`,
+        "ORDER_ITEM_INSUFFICIENT_STOCK",
+        "quantity",
+      );
+    }
+  }
 
   db.update(orderItems)
     .set({ quantity: nextQuantity, unitPrice: nextUnitPrice })

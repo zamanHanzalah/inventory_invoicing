@@ -20,7 +20,6 @@ import {
   Settings,
   ShieldCheck,
   ShoppingCart,
-  Smartphone,
   UserCog,
   Users,
   Warehouse,
@@ -104,7 +103,6 @@ const MANAGER_GROUPS: NavGroup[] = [
     icon: Warehouse,
     items: [
       { to: "/shipments", label: "Shipments", icon: Boxes, roles: ALL },
-      { to: "/models", label: "Phone Models", icon: Smartphone, roles: MANAGERS },
       { to: "/inventory", label: "Inventory", icon: PackageSearch, roles: ALL },
     ],
   },

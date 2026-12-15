@@ -1,12 +1,12 @@
 import { Router } from "express";
-import { asc, desc, eq, sql, type AnyColumn, type SQL } from "drizzle-orm";
+import { and, asc, desc, eq, sql, type AnyColumn, type SQL } from "drizzle-orm";
 import { db } from "../../db/client";
 import {
   inventoryItems,
   orderItems,
   phoneModels,
+  shipmentPhoneModels,
   shipments,
-  suppliers,
 } from "../../db/schema";
 import {
   MESSAGES,
@@ -37,7 +37,7 @@ import {
 
 export const modelsRouter = Router();
 
-// Phone model management is manager-only; IMEI intake is handled separately below.
+// Phone type management is manager-only; IMEI intake below allows all roles.
 modelsRouter.use("/models", requireAuth);
 
 type IntakeResult = {
@@ -47,37 +47,52 @@ type IntakeResult = {
   message?: string;
 };
 
-const modelListSelect = {
-  id: phoneModels.id,
-  modelName: phoneModels.modelName,
-  unitPrice: phoneModels.unitPrice,
-  shipmentId: phoneModels.shipmentId,
-  supplierId: shipments.supplierId,
-  supplierName: suppliers.name,
-  shipmentDate: shipments.shipmentDate,
-  createdAt: phoneModels.createdAt,
-  total: sql<number>`(select count(*) from inventory_items ii where ii.phone_model_id = ${phoneModels.id})`,
-  inStock: sql<number>`(select count(*) from inventory_items ii where ii.phone_model_id = ${phoneModels.id} and ii.status = 'in_stock')`,
-  sold: sql<number>`(select count(*) from inventory_items ii where ii.phone_model_id = ${phoneModels.id} and ii.status = 'sold')`,
-};
+/** Finds a shared phone type by name (case-insensitive, trimmed). */
+function findPhoneTypeByName(name: string) {
+  return db
+    .select()
+    .from(phoneModels)
+    .where(sql`lower(${phoneModels.modelName}) = lower(${name})`)
+    .get();
+}
 
-/** Catalogue list: search, filter, sort and paginate. */
+/** Links a phone type to a shipment (idempotent). */
+function linkPhoneTypeToShipment(shipmentId: number, phoneModelId: number) {
+  const existing = db
+    .select({ id: shipmentPhoneModels.id })
+    .from(shipmentPhoneModels)
+    .where(
+      and(
+        eq(shipmentPhoneModels.shipmentId, shipmentId),
+        eq(shipmentPhoneModels.phoneModelId, phoneModelId),
+      ),
+    )
+    .get();
+  if (existing) return;
+  db.insert(shipmentPhoneModels)
+    .values({
+      shipmentId,
+      phoneModelId,
+      createdAt: new Date().toISOString(),
+    })
+    .run();
+}
+
+/** Shared phone type catalogue with stock counts (manager-only). */
 modelsRouter.get("/models", requireManager, (req, res) => {
   const list = parseListQuery(req);
   const shipmentId = positiveIntParam(req.query.shipmentId);
-  const supplierId = positiveIntParam(req.query.supplierId);
 
   const filters = combine([
     textMatch(list.q, [phoneModels.modelName]),
-    shipmentId ? eq(phoneModels.shipmentId, shipmentId) : undefined,
-    supplierId ? eq(shipments.supplierId, supplierId) : undefined,
+    shipmentId
+      ? sql`exists (select 1 from shipment_phone_models spm where spm.phone_model_id = ${phoneModels.id} and spm.shipment_id = ${shipmentId})`
+      : undefined,
   ]);
 
   const sortColumns: Record<string, SQL | AnyColumn> = {
     modelName: phoneModels.modelName,
-    unitPrice: phoneModels.unitPrice,
     createdAt: phoneModels.createdAt,
-    shipmentDate: shipments.shipmentDate,
     inStock: sql`(select count(*) from inventory_items ii where ii.phone_model_id = ${phoneModels.id} and ii.status = 'in_stock')`,
     sold: sql`(select count(*) from inventory_items ii where ii.phone_model_id = ${phoneModels.id} and ii.status = 'sold')`,
   };
@@ -86,15 +101,19 @@ modelsRouter.get("/models", requireManager, (req, res) => {
   const totalRow = db
     .select({ count: sql<number>`count(*)` })
     .from(phoneModels)
-    .innerJoin(shipments, eq(shipments.id, phoneModels.shipmentId))
     .where(filters)
     .get();
 
   const rows = db
-    .select(modelListSelect)
+    .select({
+      id: phoneModels.id,
+      modelName: phoneModels.modelName,
+      createdAt: phoneModels.createdAt,
+      total: sql<number>`(select count(*) from inventory_items ii where ii.phone_model_id = ${phoneModels.id})`,
+      inStock: sql<number>`(select count(*) from inventory_items ii where ii.phone_model_id = ${phoneModels.id} and ii.status = 'in_stock')`,
+      sold: sql<number>`(select count(*) from inventory_items ii where ii.phone_model_id = ${phoneModels.id} and ii.status = 'sold')`,
+    })
     .from(phoneModels)
-    .innerJoin(shipments, eq(shipments.id, phoneModels.shipmentId))
-    .innerJoin(suppliers, eq(suppliers.id, shipments.supplierId))
     .where(filters)
     .orderBy(
       sort.dir === "asc" ? asc(sort.column) : desc(sort.column),
@@ -114,6 +133,10 @@ modelsRouter.get("/models", requireManager, (req, res) => {
   res.json(paged(items, Number(totalRow?.count ?? 0), list));
 });
 
+/**
+ * Create-or-reuse a shared phone type by name and link it to the shipment.
+ * Phone types are created inline while receiving a shipment; no selling price.
+ */
 modelsRouter.post("/shipments/:id/models", requireAuth, requireManager, (req, res) => {
   const actor = currentUser(req);
   const shipmentId = parseId(req.params.id, "shipment id");
@@ -129,59 +152,78 @@ modelsRouter.post("/shipments/:id/models", requireAuth, requireManager, (req, re
     throw conflict(MESSAGES.shipmentCompleted, "SHIPMENT_COMPLETED");
   }
 
-  const created = db
-    .insert(phoneModels)
-    .values({
-      shipmentId,
-      modelName: input.modelName,
-      unitPrice: input.unitPrice,
-      createdAt: new Date().toISOString(),
-    })
-    .returning()
-    .get();
+  let phoneType = findPhoneTypeByName(input.modelName);
+  let createdType = false;
+  if (!phoneType) {
+    phoneType = db
+      .insert(phoneModels)
+      .values({
+        modelName: input.modelName,
+        createdAt: new Date().toISOString(),
+      })
+      .returning()
+      .get();
+    createdType = true;
+  }
 
-  logAudit({
-    userId: actor.id,
-    action: "model.create",
-    entityType: "phone_model",
-    entityId: created.id,
-    details: {
-      shipmentId,
-      modelId: created.id,
-      modelName: created.modelName,
-      unitPrice: created.unitPrice,
-    },
+  linkPhoneTypeToShipment(shipmentId, phoneType.id);
+
+  if (createdType) {
+    logAudit({
+      userId: actor.id,
+      action: "model.create",
+      entityType: "phone_model",
+      entityId: phoneType.id,
+      details: {
+        shipmentId,
+        modelId: phoneType.id,
+        modelName: phoneType.modelName,
+      },
+    });
+  } else {
+    logAudit({
+      userId: actor.id,
+      action: "model.link",
+      entityType: "phone_model",
+      entityId: phoneType.id,
+      details: {
+        shipmentId,
+        modelId: phoneType.id,
+        modelName: phoneType.modelName,
+      },
+    });
+  }
+
+  res.status(createdType ? 201 : 200).json({
+    ...phoneType,
+    total: 0,
+    inStock: 0,
+    sold: 0,
+    imeis: [],
+    reused: !createdType,
   });
-
-  res.status(201).json({ ...created, total: 0, inStock: 0, sold: 0, imeis: [] });
 });
 
+/**
+ * Remove a phone type from the shared catalogue. Only allowed when nothing
+ * references it; shipment links (which belong to shipments) are removed too.
+ */
 modelsRouter.delete("/models/:id", requireAuth, requireManager, (req, res) => {
   const actor = currentUser(req);
   const id = parseId(req.params.id, "model id");
 
   const model = db
-    .select({
-      id: phoneModels.id,
-      modelName: phoneModels.modelName,
-      shipmentId: phoneModels.shipmentId,
-      shipmentStatus: shipments.status,
-    })
+    .select({ id: phoneModels.id, modelName: phoneModels.modelName })
     .from(phoneModels)
-    .innerJoin(shipments, eq(shipments.id, phoneModels.shipmentId))
     .where(eq(phoneModels.id, id))
     .get();
   if (!model) throw notFound(MESSAGES.modelNotFound, "MODEL_NOT_FOUND");
-  if (model.shipmentStatus === "completed") {
-    throw conflict(MESSAGES.shipmentCompleted, "SHIPMENT_COMPLETED");
-  }
 
   const stock = db
     .select({ count: sql<number>`count(*)` })
     .from(inventoryItems)
     .where(eq(inventoryItems.phoneModelId, id))
     .get();
-
   if (stock && Number(stock.count) > 0) {
     throw conflict(
       "This model already has IMEIs recorded and cannot be deleted.",
@@ -194,7 +236,6 @@ modelsRouter.delete("/models/:id", requireAuth, requireManager, (req, res) => {
     .from(orderItems)
     .where(eq(orderItems.phoneModelId, id))
     .get();
-
   if (onOrder && Number(onOrder.count) > 0) {
     throw conflict(
       "This model is used by an order and cannot be deleted.",
@@ -202,16 +243,29 @@ modelsRouter.delete("/models/:id", requireAuth, requireManager, (req, res) => {
     );
   }
 
-  db.delete(phoneModels).where(eq(phoneModels.id, id)).run();
+  const linkedShipments = db
+    .select({ shipmentId: shipmentPhoneModels.shipmentId })
+    .from(shipmentPhoneModels)
+    .where(eq(shipmentPhoneModels.phoneModelId, id))
+    .all();
+  const shipmentIds = linkedShipments.map((row) => row.shipmentId);
+
+  db.transaction((tx) => {
+    tx.delete(shipmentPhoneModels)
+      .where(eq(shipmentPhoneModels.phoneModelId, id))
+      .run();
+    tx.delete(phoneModels).where(eq(phoneModels.id, id)).run();
+  });
+
   logAudit({
     userId: actor.id,
     action: "model.delete",
     entityType: "phone_model",
     entityId: id,
     details: {
-      shipmentId: model.shipmentId,
       modelId: id,
       modelName: model.modelName,
+      shipmentIds,
     },
   });
   res.json({ ok: true });
@@ -244,12 +298,15 @@ modelsRouter.get("/models/:id/imeis", requireManager, (req, res) => {
   res.json(items);
 });
 
-/** IMEI intake: accepts { imei } or { imeis: [...] }. Any role may add stock to an active shipment. */
+/**
+ * IMEI intake: accepts { imei } or { imeis: [...] }. Any role may add stock to
+ * an active shipment (a phone type linked to an active shipment).
+ */
 modelsRouter.post("/models/:id/imeis", requireAuth, (req, res) => {
   const actor = currentUser(req);
   const isManager = actor.role === "admin" || actor.role === "manager";
   const id = parseId(req.params.id, "model id");
-  const body = (req.body ?? {}) as { imei?: unknown; imeis?: unknown };
+  const body = (req.body ?? {}) as { imei?: unknown; imeis?: unknown; shipmentId?: unknown };
 
   let rawList: string[];
   if (Array.isArray(body.imeis)) {
@@ -264,33 +321,55 @@ modelsRouter.post("/models/:id/imeis", requireAuth, (req, res) => {
     throw badRequest("Enter at least one IMEI.", "imei");
   }
   if (rawList.length > MAX_IMEI_BATCH) {
-    throw badRequest(
-      `Add at most ${MAX_IMEI_BATCH} IMEIs at a time.`,
-      "imeis",
-    );
+    throw badRequest(`Add at most ${MAX_IMEI_BATCH} IMEIs at a time.`, "imeis");
   }
 
   const model = db
-    .select({
-      id: phoneModels.id,
-      modelName: phoneModels.modelName,
-      shipmentId: phoneModels.shipmentId,
-      shipmentStatus: shipments.status,
-    })
+    .select({ id: phoneModels.id, modelName: phoneModels.modelName })
     .from(phoneModels)
-    .innerJoin(shipments, eq(shipments.id, phoneModels.shipmentId))
     .where(eq(phoneModels.id, id))
     .get();
   if (!model) throw notFound(MESSAGES.modelNotFound, "MODEL_NOT_FOUND");
 
-  if (model.shipmentStatus === "completed") {
+  // Determine which shipment this intake belongs to: an explicit shipmentId,
+  // otherwise the most recent shipment linked to this shared phone type.
+  const requestedShipmentId = positiveIntParam(body.shipmentId);
+  const links = db
+    .select({
+      shipmentId: shipments.id,
+      status: shipments.status,
+    })
+    .from(shipmentPhoneModels)
+    .innerJoin(shipments, eq(shipments.id, shipmentPhoneModels.shipmentId))
+    .where(eq(shipmentPhoneModels.phoneModelId, id))
+    .all();
+
+  if (links.length === 0) {
+    throw conflict(
+      "This phone type isn't linked to a shipment yet.",
+      "MODEL_NOT_LINKED",
+    );
+  }
+
+  let target = requestedShipmentId
+    ? links.find((link) => link.shipmentId === requestedShipmentId)
+    : undefined;
+  if (!target) {
+    if (requestedShipmentId) {
+      throw notFound(MESSAGES.shipmentNotFound, "SHIPMENT_NOT_FOUND");
+    }
+    // Prefer an active shipment; otherwise the newest link.
+    target = links.find((link) => link.status === "active") ?? links[links.length - 1];
+  }
+
+  if (target.status === "completed") {
     if (!isManager) {
       logPermissionDenied(req, {
         entityType: "shipment",
-        entityId: model.shipmentId,
+        entityId: target.shipmentId,
         details: {
           reason: "shipment_completed",
-          shipmentStatus: model.shipmentStatus,
+          shipmentStatus: target.status,
           phoneModelId: id,
         },
       });
@@ -367,7 +446,7 @@ modelsRouter.post("/models/:id/imeis", requireAuth, (req, res) => {
       entityType: "inventory_item",
       entityId: null,
       details: {
-        shipmentId: model.shipmentId,
+        shipmentId: target.shipmentId,
         phoneModelId: id,
         phoneModelName: model.modelName,
         count: added,
@@ -385,7 +464,7 @@ modelsRouter.post("/models/:id/imeis", requireAuth, (req, res) => {
       entityType: "inventory_item",
       entityId: null,
       details: {
-        shipmentId: model.shipmentId,
+        shipmentId: target.shipmentId,
         phoneModelId: id,
         phoneModelName: model.modelName,
         input: rawList[0],
@@ -402,5 +481,6 @@ modelsRouter.post("/models/:id/imeis", requireAuth, (req, res) => {
     added,
     rejected: results.length - added,
     results,
+    shipmentId: target.shipmentId,
   });
 });

@@ -69,6 +69,8 @@ test("manager plans an order, employee packs it exactly, manager invoices it", a
   await expect(
     page.getByRole("heading", { name: "Stock, orders and invoices" }),
   ).toBeVisible();
+  await expect(page.getByText("Pending orders").first()).toBeVisible();
+  await expect(page.getByRole("link", { name: /Phone Models/i })).toHaveCount(0);
 
   // ── Phase 1: receive a shipment ──────────────────────────────────────────
   await page.getByRole("link", { name: "Shipments", exact: true }).click();
@@ -86,9 +88,8 @@ test("manager plans an order, employee packs it exactly, manager invoices it", a
   await expect(page).toHaveURL(/\/shipments\/\d+$/);
   await expect(page.getByRole("heading", { name: supplier })).toBeVisible();
 
-  await page.getByLabel("Model name").fill(modelName);
-  await page.getByLabel("Unit price").fill("199");
-  await page.getByRole("button", { name: "Add model" }).click();
+  await page.getByLabel("Phone type name").fill(modelName);
+  await page.getByRole("button", { name: "Add type" }).click();
 
   const modelCard = page
     .locator("section")
@@ -132,9 +133,10 @@ test("manager plans an order, employee packs it exactly, manager invoices it", a
   await expect
     .poll(async () => modelOptions.count(), { timeout: 10_000 })
     .toBeGreaterThan(1);
-  const modelOptionValue = await modelOptions
-    .filter({ hasText: modelName })
-    .getAttribute("value");
+  const modelOption = modelOptions.filter({ hasText: modelName });
+  // The in-stock selector shows the available count next to the phone type.
+  await expect(modelOption).toContainText("available");
+  const modelOptionValue = await modelOption.getAttribute("value");
   expect(modelOptionValue).toBeTruthy();
   await page.locator("#new-order-model").selectOption(modelOptionValue ?? "");
   await page.locator("#new-order-qty").fill("2");
@@ -190,6 +192,15 @@ test("manager plans an order, employee packs it exactly, manager invoices it", a
 
   // ── Phase 4: manager invoices the packed order ───────────────────────────
   await signIn(page, E2E_ADMIN.username, E2E_ADMIN.password);
+  await page.goto(orderUrl);
+  // Manager dashboard surfaces packed orders awaiting invoicing.
+  await page.goto("/");
+  const pendingSection = page
+    .locator("section")
+    .filter({ has: page.getByRole("heading", { name: "Needs manager action" }) });
+  await expect(
+    pendingSection.getByRole("link", { name: new RegExp(orderNumber) }).first(),
+  ).toBeVisible();
   await page.goto(orderUrl);
   await expect(page.getByRole("heading", { name: orderNumber })).toBeVisible();
   await page.getByRole("button", { name: "Generate invoice" }).click();
@@ -266,7 +277,7 @@ test("employee role is limited to allowed screens and API routes", async ({
   for (const visible of ["Dashboard", "Active Shipments", "Inventory Search", "Packing"]) {
     await expect(page.getByRole("link", { name: visible, exact: true })).toBeVisible();
   }
-  for (const hidden of ["Orders", "Invoices", "Phone Models", "Customers", "Suppliers", "Users", "Audit Logs", "Settings", "Database"]) {
+  for (const hidden of ["Orders", "Invoices", "Customers", "Suppliers", "Users", "Audit Logs", "Settings", "Database"]) {
     await expect(page.getByRole("link", { name: hidden, exact: true })).toHaveCount(0);
   }
   for (const hiddenGroup of ["Sales", "Contacts", "Administration"]) {
@@ -278,7 +289,7 @@ test("employee role is limited to allowed screens and API routes", async ({
   await expect(page.getByText("IMEIs sold")).toHaveCount(0);
 
   // Direct URL access to restricted screens shows the forbidden panel.
-  for (const path of ["/orders", "/invoices", "/users", "/audit-logs", "/models", "/database", "/customers", "/suppliers", "/settings"]) {
+  for (const path of ["/orders", "/invoices", "/users", "/audit-logs", "/database", "/customers", "/suppliers", "/settings", "/models"]) {
     await page.goto(path);
     await expect(
       page.getByText("You don't have permission to view this page"),
@@ -373,9 +384,8 @@ test("employee IMEI intake, shipment completion, re-activation and grouped audit
   await expect(page.getByRole("heading", { name: supplier })).toBeVisible();
   const shipmentLabelText = `SHP-${String(shipmentId).padStart(4, "0")}`;
 
-  await page.getByLabel("Model name").fill(modelName);
-  await page.getByLabel("Unit price").fill("250");
-  await page.getByRole("button", { name: "Add model" }).click();
+  await page.getByLabel("Phone type name").fill(modelName);
+  await page.getByRole("button", { name: "Add type" }).click();
 
   const detailRes = await page.request.get(`/api/shipments/${shipmentId}`);
   expect(detailRes.status()).toBe(200);
@@ -401,13 +411,10 @@ test("employee IMEI intake, shipment completion, re-activation and grouped audit
   await shipmentLink.click();
   await expect(page).toHaveURL(new RegExp(`/shipments/${shipmentId}$`));
   await expect(page.getByRole("heading", { name: shipmentLabelText })).toBeVisible();
-  // Shipment label is shown; supplier name and pricing are not.
+  // Shipment label is shown; supplier name is hidden from employees.
   await expect(page.getByText(supplier)).toHaveCount(0);
 
-  // Supplier identity and prices are hidden from employees.
-  await expect(page.getByText(supplier)).toHaveCount(0);
-  await expect(page.getByText("$250.00")).toHaveCount(0);
-
+  await expect(page.getByRole("button", { name: "Add type" })).toHaveCount(0);
   await expect(page.getByRole("button", { name: "Add model" })).toHaveCount(0);
   await expect(page.getByRole("button", { name: "Complete shipment" })).toHaveCount(0);
 
@@ -430,7 +437,7 @@ test("employee IMEI intake, shipment completion, re-activation and grouped audit
     page.request.get(`/api/models/${modelId}/imeis`).then((r) => r.status()),
     page.request
       .post(`/api/shipments/${shipmentId}/models`, {
-        data: { modelName: "Blocked Model", unitPrice: 100 },
+        data: { modelName: "Blocked Model" },
       })
       .then((r) => r.status()),
     page.request
@@ -486,7 +493,7 @@ test("employee IMEI intake, shipment completion, re-activation and grouped audit
   const blockedDetailRes = await page.request.get(`/api/shipments/${shipmentId}`);
   expect(blockedDetailRes.status()).toBe(403);
   const blockedIntakeRes = await page.request.post(`/api/models/${modelId}/imeis`, {
-    data: { imei: afterReactivateImei },
+    data: { imei: afterReactivateImei, shipmentId },
   });
   expect(blockedIntakeRes.status()).toBe(403);
   await logout(page);
@@ -609,7 +616,6 @@ test("admin can open every screen and use sidebar navigation", async ({ page }) 
 
   const screens: Array<[string, string]> = [
     ["Shipments", "Shipments"],
-    ["Phone Models", "Phone models"],
     ["Orders", "Orders"],
     ["Packing", "Packing"],
     ["Invoices", "Invoices"],

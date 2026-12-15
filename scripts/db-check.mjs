@@ -20,6 +20,9 @@ for (const file of [
   "drizzle/0000_auto.sql",
   "drizzle/0001_customers_auth.sql",
   "drizzle/0002_auto.sql",
+  "drizzle/0003_auto.sql",
+  "drizzle/0004_auto.sql",
+  "drizzle/0003_shared_phone_types.sql",
 ]) {
   const sqlText = readFileSync(path.join(root, file), "utf8");
   const statements = sqlText
@@ -45,8 +48,11 @@ db.prepare(
   "INSERT INTO shipments (shipment_date, supplier_id) VALUES (?, ?)",
 ).run("2024-01-15", 1);
 db.prepare(
-  "INSERT INTO phone_models (shipment_id, model_name, unit_price, created_at) VALUES (1, ?, ?, ?)",
-).run("iPhone 14", 749, now);
+  "INSERT INTO phone_models (model_name, created_at) VALUES (?, ?)",
+).run("iPhone 14", now);
+db.prepare(
+  "INSERT INTO shipment_phone_models (shipment_id, phone_model_id, created_at) VALUES (1, 1, ?)",
+).run(now);
 db.prepare(
   "INSERT INTO orders (order_number, customer_id, created_at) VALUES (?, 1, ?)",
 ).run("ORD-20240115-001", now);
@@ -81,12 +87,13 @@ const cases = [
   ["duplicate username", `INSERT INTO users (username, password_hash, role, is_active, created_at, updated_at) VALUES ('admin', 'hash', 'employee', 1, '${now}', '${now}')`],
   ["empty username", `INSERT INTO users (username, password_hash, role, is_active, created_at, updated_at) VALUES ('  ', 'hash', 'employee', 1, '${now}', '${now}')`],
   ["empty password hash", `INSERT INTO users (username, password_hash, role, is_active, created_at, updated_at) VALUES ('nohash', '', 'employee', 1, '${now}', '${now}')`],
-  // Phone models
-  ["unit price of 0", `INSERT INTO phone_models (shipment_id, model_name, unit_price, created_at) VALUES (1, 'X', 0, '${now}')`],
-  ["unit price above 10,000", `INSERT INTO phone_models (shipment_id, model_name, unit_price, created_at) VALUES (1, 'X', 10000.01, '${now}')`],
-  ["empty model name", `INSERT INTO phone_models (shipment_id, model_name, unit_price, created_at) VALUES (1, '  ', 100, '${now}')`],
-  ["101-char model name", `INSERT INTO phone_models (shipment_id, model_name, unit_price, created_at) VALUES (1, '${"x".repeat(101)}', 100, '${now}')`],
-  ["model with unknown shipment", `INSERT INTO phone_models (shipment_id, model_name, unit_price, created_at) VALUES (999, 'X', 100, '${now}')`],
+  // Phone types (shared catalogue)
+  ["empty model name", `INSERT INTO phone_models (model_name, created_at) VALUES ('  ', '${now}')`],
+  ["101-char model name", `INSERT INTO phone_models (model_name, created_at) VALUES ('${"x".repeat(101)}', '${now}')`],
+  ["duplicate phone type name", `INSERT INTO phone_models (model_name, created_at) VALUES ('iPhone 14', '${now}')`],
+  ["shipment link with unknown shipment", `INSERT INTO shipment_phone_models (shipment_id, phone_model_id, created_at) VALUES (999, 1, '${now}')`],
+  ["shipment link with unknown phone type", `INSERT INTO shipment_phone_models (shipment_id, phone_model_id, created_at) VALUES (1, 999, '${now}')`],
+  ["duplicate shipment link", `INSERT INTO shipment_phone_models (shipment_id, phone_model_id, created_at) VALUES (1, 1, '${now}')`],
   ["deleting a model that still has inventory", "DELETE FROM phone_models WHERE id = 1"],
   // Inventory items
   ["14-digit IMEI", `INSERT INTO inventory_items (phone_model_id, imei, received_at) VALUES (1, '35912345010001', '${now}')`],
@@ -103,6 +110,7 @@ const cases = [
   ["zero quantity order item", "INSERT INTO order_items (order_id, phone_model_id, quantity, unit_price) VALUES (1, 1, 0, 749)"],
   ["negative order item price", "INSERT INTO order_items (order_id, phone_model_id, quantity, unit_price) VALUES (1, 1, 1, -5)"],
   ["order item with unknown order", "INSERT INTO order_items (order_id, phone_model_id, quantity, unit_price) VALUES (999, 1, 1, 749)"],
+  ["order item price above 10,000", "INSERT INTO order_items (order_id, phone_model_id, quantity, unit_price) VALUES (1, 1, 1, 10000.01)"],
   ["duplicate order item for the same model", "INSERT INTO order_items (order_id, phone_model_id, quantity, unit_price) VALUES (1, 1, 1, 749)"],
   // Invoices
   ["second invoice for the same order", `INSERT INTO invoices (order_id, invoice_number, total_units, grand_total, created_at) VALUES (1, 'INV-2', 1, 10, '${now}')`],

@@ -30,9 +30,13 @@ export const MESSAGES = {
   orderNotReady:
     "Scan every requested unit before marking this order as packed.",
   modelNotRequested: "This phone model isn't requested on this order.",
+  modelNoStock: "No phone types have available stock. Receive stock or release scanned units first.",
+  orderItemInsufficientStock: "Only {available} unit(s) of \"{model}\" are available in stock.",
   orderQuantityReached:
     "All requested units of this model have already been scanned.",
   orderItemDuplicate: "This model is already on the order.",
+  orderItemNoStock:
+    "That phone type no longer has enough stock. Pick another type or lower the quantity.",
   orderItemHasUnits:
     "Remove the scanned IMEIs from this model before deleting its line.",
   orderItemQuantityBelowScanned:
@@ -276,15 +280,14 @@ export const unitPriceSchema = z.coerce
     `Unit price must be ${MAX_UNIT_PRICE.toLocaleString("en-US")} or less.`,
   );
 
+/** Phone types are created inline on a shipment by name only (shared catalogue). */
 export const phoneModelFormSchema = z.object({
   modelName: modelNameSchema,
-  unitPrice: priceInputSchema,
 });
 export type PhoneModelFormValues = z.infer<typeof phoneModelFormSchema>;
 
 export const phoneModelInputSchema = z.object({
   modelName: modelNameSchema,
-  unitPrice: unitPriceSchema,
 });
 
 /* ------------------------------------------------------------------ orders */

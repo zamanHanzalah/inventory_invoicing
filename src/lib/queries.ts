@@ -68,12 +68,12 @@ export type ShipmentImei = {
 export type ShipmentModel = {
   id: number;
   modelName: string;
-  unitPrice: number | null;
   createdAt: string;
   total: number;
   inStock: number;
   sold: number;
   imeis: ShipmentImei[];
+  reused?: boolean;
 };
 
 export type ShipmentDetail = {
@@ -98,6 +98,7 @@ export type OrderSummary = {
   customerPhone: string | null;
   customerEmail: string | null;
   createdAt: string;
+  packedAt: string | null;
   status: OrderStatus;
   invoiceNumber: string | null;
   itemCount: number;
@@ -136,6 +137,7 @@ export type OrderDetail = {
   customerEmail: string | null;
   invoiceNumber: string | null;
   createdAt: string;
+  packedAt: string | null;
   status: OrderStatus;
   lines: OrderLine[];
   units: PackedUnit[];
@@ -249,15 +251,16 @@ export type InvoiceListRow = {
 export type ModelCatalogueRow = {
   id: number;
   modelName: string;
-  unitPrice: number;
-  shipmentId: number;
-  supplierId: number | null;
-  supplierName: string | null;
-  shipmentDate: string;
   createdAt: string;
   total: number;
   inStock: number;
   sold: number;
+};
+
+export type OrderItemOption = {
+  id: number;
+  modelName: string;
+  availableStock: number;
 };
 
 export type InventoryRow = {
@@ -270,9 +273,9 @@ export type InventoryRow = {
   phoneModelId: number;
   modelName: string;
   unitPrice: number | null;
-  shipmentId: number;
+  shipmentId: number | null;
   supplierName: string | null;
-  shipmentDate: string;
+  shipmentDate: string | null;
   orderNumber: string | null;
 };
 
@@ -285,8 +288,8 @@ export type InventoryShipmentOption = {
 export type InventoryModelOption = {
   id: number;
   modelName: string;
-  shipmentId: number;
-  shipmentDate: string;
+  shipmentId: number | null;
+  shipmentDate: string | null;
   supplierName: string | null;
 };
 
@@ -349,6 +352,7 @@ export type IntakeResponse = {
   added: number;
   rejected: number;
   results: IntakeResult[];
+  shipmentId?: number;
 };
 
 export type ScanBatchResponse = {
@@ -393,7 +397,6 @@ export type ShipmentFilters = ListFilters & {
 
 export type ModelFilters = ListFilters & {
   shipmentId?: string;
-  supplierId?: string;
 };
 
 export type OrderFilters = ListFilters & {
@@ -599,7 +602,7 @@ export function useCreateShipment() {
 export function useAddModel(shipmentId: number) {
   const invalidate = useInvalidateAll();
   return useMutation({
-    mutationFn: (values: { modelName: string; unitPrice: number }) =>
+    mutationFn: (values: { modelName: string }) =>
       post<ShipmentModel>(`/shipments/${shipmentId}/models`, values),
     onSuccess: invalidate,
   });
@@ -632,9 +635,10 @@ export function useUpdateShipmentStatus(shipmentId: number) {
 export function useAddImeis() {
   const invalidate = useInvalidateAll();
   return useMutation({
-    mutationFn: (variables: { modelId: number; imeis: string[] }) =>
+    mutationFn: (variables: { modelId: number; shipmentId?: number; imeis: string[] }) =>
       post<IntakeResponse>(`/models/${variables.modelId}/imeis`, {
         imeis: variables.imeis,
+        shipmentId: variables.shipmentId,
       }),
     onSuccess: invalidate,
   });
@@ -644,7 +648,6 @@ export function useModels(filters: ModelFilters = {}, enabled = true) {
   const params: QueryParams = {
     q: filters.q,
     shipmentId: filters.shipmentId,
-    supplierId: filters.supplierId,
     page: filters.page,
     pageSize: filters.pageSize,
     sortBy: filters.sortBy,
@@ -657,9 +660,23 @@ export function useModels(filters: ModelFilters = {}, enabled = true) {
   });
 }
 
-/** Full catalogue slice used by inventory filters (models + shipment details). */
+/** Shared phone type catalogue (manager-only). */
 export function useModelCatalogue() {
   return useModels({ page: 1, pageSize: 100, sortBy: "modelName", sortDir: "asc" });
+}
+
+/**
+ * Stock-aware phone type options for the order item picker: only phone types
+ * with available in-stock IMEIs, with the available count.
+ */
+export function useOrderItemOptions(orderId: number | null = null) {
+  const params: QueryParams = { orderId: orderId ?? undefined };
+  return useQuery({
+    queryKey: ["order-item-options", params],
+    queryFn: () =>
+      apiFetch<{ items: OrderItemOption[] }>(`/orders/item-options${qs(params)}`),
+    staleTime: 0,
+  });
 }
 
 /* ------------------------------------------------------------------- orders */

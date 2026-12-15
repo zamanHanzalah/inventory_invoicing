@@ -49,19 +49,22 @@ export default function ShipmentDetail() {
   const form = useForm<PhoneModelFormValues>({
     resolver: zodResolver(phoneModelFormSchema),
     mode: "onChange",
-    defaultValues: { modelName: "", unitPrice: "" },
+    defaultValues: { modelName: "" },
   });
 
   const modelNameValue = form.watch("modelName") ?? "";
 
   const onSubmit = async (values: PhoneModelFormValues) => {
     try {
-      const created = await addModel.mutateAsync({
+      const added = await addModel.mutateAsync({
         modelName: values.modelName,
-        unitPrice: Number(values.unitPrice),
       });
-      toast.success(`Added "${created.modelName}".`);
-      form.reset({ modelName: "", unitPrice: "" });
+      toast.success(
+        added.reused
+          ? `Linked existing phone type "${added.modelName}" to this shipment.`
+          : `Added phone type "${added.modelName}".`,
+      );
+      form.reset({ modelName: "" });
     } catch (error) {
       if (error instanceof ApiError) {
         if (error.fields || error.field) {
@@ -74,7 +77,7 @@ export default function ShipmentDetail() {
         }
         toast.error(error.message);
       } else {
-        toast.error("Could not add the model.");
+        toast.error("Could not add the phone type.");
       }
     }
   };
@@ -160,7 +163,7 @@ export default function ShipmentDetail() {
             .join(" · ") ||
           shipment.notes ||
           (canManage
-            ? "Add the phone models on this delivery, then scan the IMEI of every unit as it is unpacked."
+            ? "Add the phone types on this delivery, then scan the IMEI of every unit as it is unpacked."
             : "Select a phone model and scan the IMEI of each unit as it is unpacked.")
         }
         actions={
@@ -197,7 +200,7 @@ export default function ShipmentDetail() {
             </p>
             <p className="mt-0.5 text-[14px] leading-relaxed">
               It is closed for stock intake and hidden from employees.
-              Re-activate it to add more phone models or scan more IMEIs.
+              Re-activate it to add more phone types or scan more IMEIs.
             </p>
           </div>
         </div>
@@ -205,7 +208,7 @@ export default function ShipmentDetail() {
 
       <div className="mb-6 grid grid-cols-3 gap-3">
         {[
-          { label: "Models", value: shipment.models.length },
+          { label: "Phone types", value: shipment.models.length },
           { label: "In stock", value: inStock },
           { label: "Sold", value: sold },
         ].map((stat) => (
@@ -223,11 +226,15 @@ export default function ShipmentDetail() {
 
       {canManage && isActive ? (
         <section className="panel mb-6 p-5">
-          <p className="eyebrow mb-3">Add a phone model</p>
+          <p className="eyebrow mb-1">Add a phone type</p>
+          <p className="mb-3 text-[14px] leading-relaxed text-muted-foreground">
+            Add a phone type to this shipment. Reuse an existing type by typing its
+            exact name — phone types are shared across shipments, inventory and orders.
+          </p>
           <Form {...form}>
             <form
               onSubmit={form.handleSubmit(onSubmit)}
-              className="grid gap-4 sm:grid-cols-[1fr_180px_auto] sm:items-start"
+              className="grid gap-4 sm:grid-cols-[1fr_auto] sm:items-start"
               noValidate
             >
               <FormField
@@ -235,7 +242,7 @@ export default function ShipmentDetail() {
                 name="modelName"
                 render={({ field }) => (
                   <FormItem>
-                    <FormLabel className="eyebrow">Model name</FormLabel>
+                    <FormLabel className="eyebrow">Phone type name</FormLabel>
                     <FormControl>
                       <Input
                         placeholder="iPhone 14 Pro Max 128g Red"
@@ -255,31 +262,6 @@ export default function ShipmentDetail() {
                 )}
               />
 
-              <FormField
-                control={form.control}
-                name="unitPrice"
-                render={({ field }) => (
-                  <FormItem>
-                    <FormLabel className="eyebrow">Unit price</FormLabel>
-                    <div className="relative">
-                      <span className="pointer-events-none absolute left-3.5 top-1/2 -translate-y-1/2 font-mono text-sm text-muted-foreground">
-                        $
-                      </span>
-                      <FormControl>
-                        <Input
-                          inputMode="decimal"
-                          autoComplete="off"
-                          placeholder="749"
-                          className="input-mono h-12 rounded-2xl border-border bg-card pl-8 pr-3"
-                          {...field}
-                        />
-                      </FormControl>
-                    </div>
-                    <FormMessage className="field-error" />
-                  </FormItem>
-                )}
-              />
-
               <Button
                 type="submit"
                 disabled={!form.formState.isValid || addModel.isPending}
@@ -290,7 +272,7 @@ export default function ShipmentDetail() {
                 ) : (
                   <>
                     <Plus className="mr-1.5 h-4 w-4" />
-                    Add model
+                    Add type
                   </>
                 )}
               </Button>
@@ -302,22 +284,23 @@ export default function ShipmentDetail() {
       {shipment.models.length === 0 ? (
         <EmptyState
           icon={Plus}
-          title="No models on this shipment yet"
+          title="No phone types on this shipment yet"
           description={
             canManage && isActive
-              ? "Add the first phone model above — its name and unit price — then start scanning IMEIs."
-              : "Phone models will appear here once an admin or manager adds them to this shipment."
+              ? "Add the first phone type above, then start scanning IMEIs."
+              : "Phone types will appear here once an admin or manager adds them to this shipment."
           }
         />
       ) : (
         <div className="space-y-4">
           <p className="eyebrow">
-            {shipment.models.length} {plural(shipment.models.length, "model")} on this shipment
+            {shipment.models.length} phone {plural(shipment.models.length, "type")} on this shipment
           </p>
           {shipment.models.map((model) => (
             <ModelCard
               key={model.id}
               model={model}
+              shipmentId={shipment.id}
               canManage={canManage}
               canIntake={isActive}
             />

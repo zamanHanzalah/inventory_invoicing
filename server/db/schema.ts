@@ -112,26 +112,46 @@ export const shipments = sqliteTable(
   ],
 );
 
+/**
+ * Shared phone type catalogue. A phone type is created inline while receiving
+ * a shipment (POST /shipments/:id/models) and reused by name across shipments,
+ * inventory and orders. Selling prices live only on order_items.
+ */
 export const phoneModels = sqliteTable(
   "phone_models",
+  {
+    id: integer("id").primaryKey({ autoIncrement: true }),
+    modelName: text("model_name").notNull(),
+    createdAt: text("created_at").notNull(),
+  },
+  (table) => [
+    uniqueIndex("phone_models_model_name_unique").on(table.modelName),
+    check(
+      "phone_models_name_length",
+      sql`length(trim(model_name)) BETWEEN 1 AND 100`,
+    ),
+  ],
+);
+
+/** Which phone types were received on each shipment (many-to-many link). */
+export const shipmentPhoneModels = sqliteTable(
+  "shipment_phone_models",
   {
     id: integer("id").primaryKey({ autoIncrement: true }),
     shipmentId: integer("shipment_id")
       .notNull()
       .references(() => shipments.id, { onDelete: "cascade", onUpdate: "cascade" }),
-    modelName: text("model_name").notNull(),
-    unitPrice: real("unit_price").notNull(),
+    phoneModelId: integer("phone_model_id")
+      .notNull()
+      .references(() => phoneModels.id, { onDelete: "cascade", onUpdate: "cascade" }),
     createdAt: text("created_at").notNull(),
   },
   (table) => [
-    index("phone_models_shipment_idx").on(table.shipmentId),
-    check(
-      "phone_models_price_range",
-      sql`unit_price > 0 AND unit_price <= 10000`,
-    ),
-    check(
-      "phone_models_name_length",
-      sql`length(trim(model_name)) BETWEEN 1 AND 100`,
+    index("shipment_phone_models_shipment_idx").on(table.shipmentId),
+    index("shipment_phone_models_model_idx").on(table.phoneModelId),
+    uniqueIndex("shipment_phone_models_unique").on(
+      table.shipmentId,
+      table.phoneModelId,
     ),
   ],
 );
@@ -145,6 +165,7 @@ export const orders = sqliteTable(
       .notNull()
       .references(() => customers.id, { onDelete: "restrict", onUpdate: "cascade" }),
     createdAt: text("created_at").notNull(),
+    packedAt: text("packed_at"),
     status: text("status").notNull().default("draft"),
   },
   (table) => [
@@ -269,6 +290,7 @@ export type User = typeof users.$inferSelect;
 export type UserRole = User["role"];
 export type Shipment = typeof shipments.$inferSelect;
 export type PhoneModel = typeof phoneModels.$inferSelect;
+export type ShipmentPhoneModel = typeof shipmentPhoneModels.$inferSelect;
 export type InventoryItem = typeof inventoryItems.$inferSelect;
 export type Order = typeof orders.$inferSelect;
 export type OrderItem = typeof orderItems.$inferSelect;

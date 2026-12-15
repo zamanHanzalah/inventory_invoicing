@@ -48,18 +48,24 @@ const DATABASE_TABLES: DatabaseTableMeta[] = [
     lockedReason: "User accounts are protected and can never be cleared.",
   },
   {
+    name: "shipment_phone_models",
+    label: "Shipment phone types",
+    clearable: false,
+    lockedReason: "Shipment phone-type links are managed through Shipments.",
+  },
+  {
     name: "shipments",
     label: "Shipments",
     clearable: true,
     clearRule:
-      "Deletes shipments whose phone models have no inventory or order references. Protected shipments are skipped.",
+      "Deletes shipments whose linked phone types have no inventory or order references. Protected shipments are skipped.",
   },
   {
     name: "phone_models",
-    label: "Phone models",
+    label: "Phone types",
     clearable: true,
     clearRule:
-      "Deletes phone models that have no inventory items and are not used by an order. Models in use are skipped.",
+      "Deletes shared phone types that have no inventory items and are not used by an order (their shipment links cascade). Types in use are skipped.",
   },
   {
     name: "inventory_items",
@@ -255,6 +261,9 @@ function clearInStockInventory(): ClearOperationResult {
 
 function clearUnusedPhoneModels(): ClearOperationResult {
   const total = countOf("phone_models");
+  // A shared type is unused when no inventory or order references it. Shipment
+  // links cascade when a type is deleted, so removable shipments become
+  // deletable once the type is gone.
   const deleted = sqlite
     .prepare(
       `DELETE FROM phone_models
@@ -280,8 +289,9 @@ function clearDeletableShipments(): ClearOperationResult {
       `SELECT s.id AS id
        FROM shipments s
        WHERE NOT EXISTS (
-         SELECT 1 FROM phone_models pm
-         WHERE pm.shipment_id = s.id
+         SELECT 1 FROM shipment_phone_models spm
+         JOIN phone_models pm ON pm.id = spm.phone_model_id
+         WHERE spm.shipment_id = s.id
            AND (
              EXISTS (SELECT 1 FROM inventory_items ii WHERE ii.phone_model_id = pm.id)
              OR EXISTS (SELECT 1 FROM order_items oi WHERE oi.phone_model_id = pm.id)
@@ -292,7 +302,7 @@ function clearDeletableShipments(): ClearOperationResult {
 
   if (candidates.length === 0) {
     return {
-      cleared: { shipments: 0, phone_models: 0 },
+      cleared: { shipments: 0, shipment_phone_models: 0 },
       skipped: { shipments: total },
       releasedImeis: 0,
     };
@@ -300,23 +310,23 @@ function clearDeletableShipments(): ClearOperationResult {
 
   const ids = candidates.map((row) => row.id);
   const placeholders = ids.map(() => "?").join(", ");
-  const cascadedModels = (
+  const cascadedLinks = (
     sqlite
       .prepare(
-        `SELECT COUNT(*) AS count FROM phone_models WHERE shipment_id IN (${placeholders})`,
+        `SELECT COUNT(*) AS count FROM shipment_phone_models WHERE shipment_id IN (${placeholders})`,
       )
       .get(...ids) as { count: number }
   ).count;
 
   sqlite
-    .prepare(`DELETE FROM phone_models WHERE shipment_id IN (${placeholders})`)
+    .prepare(`DELETE FROM shipment_phone_models WHERE shipment_id IN (${placeholders})`)
     .run(...ids);
   sqlite
     .prepare(`DELETE FROM shipments WHERE id IN (${placeholders})`)
     .run(...ids);
 
   return {
-    cleared: { shipments: ids.length, phone_models: cascadedModels },
+    cleared: { shipments: ids.length, shipment_phone_models: cascadedLinks },
     skipped: { shipments: total - ids.length },
     releasedImeis: 0,
   };
@@ -355,8 +365,8 @@ function clearUnreferencedSuppliers(): ClearOperationResult {
 function clearUnusedStockAndRecords(): ClearOperationResult {
   return mergeOperations([
     clearInStockInventory(),
-    clearUnusedPhoneModels(),
     clearDeletableShipments(),
+    clearUnusedPhoneModels(),
     clearUnreferencedCustomers(),
     clearUnreferencedSuppliers(),
   ]);

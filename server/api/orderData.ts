@@ -25,6 +25,7 @@ export function buildOrderDetail(orderId: number) {
       orderNumber: orders.orderNumber,
       customerId: orders.customerId,
       createdAt: orders.createdAt,
+      packedAt: orders.packedAt,
       status: orders.status,
       customerName: customers.name,
       customerContactPerson: customers.contactPerson,
@@ -76,7 +77,6 @@ export function buildOrderDetail(orderId: number) {
       soldAt: inventoryItems.soldAt,
       phoneModelId: inventoryItems.phoneModelId,
       modelName: phoneModels.modelName,
-      unitPrice: phoneModels.unitPrice,
     })
     .from(inventoryItems)
     .innerJoin(phoneModels, eq(phoneModels.id, inventoryItems.phoneModelId))
