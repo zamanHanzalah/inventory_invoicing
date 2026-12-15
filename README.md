@@ -3,7 +3,7 @@
 A local-first inventory, invoicing and access-controlled operations system for phone wholesalers. Built with React + Vite, an Express API mounted inside the Vite dev server, and **SQLite via Drizzle ORM + better-sqlite3**.
 
 ```
-Shipment → Phone models → IMEI intake → Order packing (scan IMEIs) → Invoice (summary + IMEI manifest)
+Shipment (active → completed) → Phone models → IMEI intake → Order packing (scan IMEIs) → Invoice (summary + IMEI manifest)
 ```
 
 ## Running locally
@@ -36,11 +36,12 @@ npm run dev        # http://localhost:8080 — UI + API in one process
 - Repeated failed logins are rate-limited (5 failures per username + IP per 15 minutes → 429) and logged.
 - Generic login failure message: `Invalid username or password.`
 - **Roles:**
-  - `admin` / `manager` — full access to every screen and endpoint.
-  - `employee` — dashboard (limited counters), orders & packing (scan IMEIs, remove before invoicing, mark packed, generate/view invoices), read-only inventory search, and `GET /customers` for the customer picker. Employees cannot add customers.
-- Permissions are enforced **on the server** for every route (403 when not allowed) as well as in the navigation/routes (`RequireRole` renders an access-restricted panel). Hidden links are not a security boundary.
+  - `admin` / `manager` — full access to every screen and endpoint. They create shipments, add phone models/unit prices, complete or re-activate shipments, and manage the catalogue.
+  - `employee` — dashboard (limited counters), active shipments for IMEI intake (single scan or bulk paste), read-only inventory search, orders & packing (scan IMEIs, remove before invoicing, mark packed, generate/view invoices), the read-only invoice register, and the packing queue. Employees cannot create shipments, add/edit/delete models or prices, change shipment status, or open Customers/Suppliers/Phone Models management, Users, Audit Logs or Settings. `GET /customers` remains available for the order customer picker; employees cannot add/edit/delete customers.
+- **Navigation:** a categorized, collapsible deep-teal sidebar on desktop (collapsed state remembered in `localStorage`) and a hamburger-driven Sheet drawer on mobile. Forbidden links/categories are hidden per role.
+- Permissions are enforced **on the server** for every route (403 when not allowed) as well as in the navigation/routes (`RequireRole` renders an access-restricted panel). Hidden links are not a security boundary. Unauthorized API attempts write a `permission_denied` audit entry.
 - **Users screen (admin/manager):** create accounts, change roles, activate/deactivate accounts, reset passwords. You cannot deactivate or change your own role, and at least one active admin must remain. Every user can change their own password from the account menu.
-- **Audit log (admin/manager, read-only):** append-only record of sign-ins, failed/rate-limited logins, permission denials, customer/supplier/user changes, shipment/model creation, IMEI intake, order actions, inventory status changes and invoicing. SQLite triggers reject UPDATE/DELETE; there are no edit/delete endpoints.
+- **Audit log (admin/manager, read-only):** append-only record of sign-ins, failed/rate-limited logins, permission denials, customer/supplier/user changes, shipment/model creation and status changes, IMEI intake, order actions, inventory status changes and invoicing. Filters cover search, username, action, entity, shipment and date range. Bulk IMEI intake writes **one** audit entry for the whole action with the complete IMEI list stored in `details`; the audit table lets you expand that entry (and its Details dialog shows the list) to inspect every IMEI. SQLite triggers reject UPDATE/DELETE; there are no edit/delete endpoints.
 
 ## Database
 
@@ -51,7 +52,7 @@ Schema: `server/db/schema.ts` · Migrations: `drizzle/` · Config: `drizzle.conf
 | `customers` | Customer directory (name, contact person, phone, email, address, notes) |
 | `suppliers` | Supplier directory |
 | `users` | Sign-in accounts: username, bcrypt hash, role (`admin`/`manager`/`employee`), active flag |
-| `shipments` | Delivery header: date, supplier FK, notes |
+| `shipments` | Delivery header: date, supplier FK, notes, status (`active`/`completed`) |
 | `phone_models` | Catalogue of models per shipment with unit price |
 | `inventory_items` | One row per IMEI — the unit-level stock ledger |
 | `orders` | Customer orders (`draft` → `packed` → `invoiced`) with customer FK |
@@ -62,6 +63,7 @@ Schema: `server/db/schema.ts` · Migrations: `drizzle/` · Config: `drizzle.conf
 **Constraints (enforced in SQLite, mirrored by the API and the forms):**
 
 - `customers` / `suppliers`: non-empty name; optional email must look like an address
+- `shipments`: valid date; supplier FK; `status IN ('active','completed')` (defaults to `active`)
 - `users`: unique username; valid role; non-empty username and password hash
 - `phone_models`: `unit_price > 0 AND <= 10000`; model name 1–100 chars
 - `inventory_items`: `imei` unique, exactly 15 digits; `status IN ('in_stock','sold')`; status/order consistency (`in_stock` ⇔ no order, `sold` ⇔ has order)
@@ -73,14 +75,16 @@ Schema: `server/db/schema.ts` · Migrations: `drizzle/` · Config: `drizzle.conf
 
 ### Migrations
 
-Migrations are applied automatically on every dev-server boot (`server/db/migrations.ts`). New migrations for schema changes are generated on boot (`drizzle/NNNN_auto.sql`). `drizzle/0001_customers_auth.sql` is a hand-authored data-preserving migration: it adds the new tables/triggers, backfills `customers`/`suppliers` from legacy order/shipment name columns, rebuilds `orders`/`shipments` with foreign keys, and keeps all existing rows. Legacy invoiced orders without an invoice record get one backfilled on boot.
+Migrations are applied automatically on every dev-server boot (`server/db/migrations.ts`). New migrations for schema changes are generated on boot (`drizzle/NNNN_auto.sql`). `drizzle/0001_customers_auth.sql` is a hand-authored data-preserving migration: it adds the new tables/triggers, backfills `customers`/`suppliers` from legacy order/shipment name columns, rebuilds `orders`/`shipments` with foreign keys, and keeps all existing rows. Legacy invoiced orders without an invoice record get one backfilled on boot. `drizzle/0002_auto.sql` is an additive migration that adds the `shipments.status` column (default `active`), its check constraint and index while preserving existing shipments.
 
 ## Workflow rules
 
-**1. Receive a shipment (admin/manager)**
+**1. Receive a shipment (admin/manager creates; all roles intake into active shipments)**
 - Shipment date is required and cannot be in the future; supplier is chosen from the supplier directory (searchable picker with inline quick-add for admins/managers).
-- Phone model name is required (max 100 chars); unit price must be > 0 and ≤ 10,000.
-- IMEIs must be exactly 15 digits, numeric only, and unique across the whole inventory. Spaces/dashes from scanners are stripped. Hardware scanners work as keyboards (Enter submits). Single scans report errors via HTTP (400/409); bulk pastes (one per line) return a per-line result list.
+- Phone model name is required (max 100 chars); unit price must be > 0 and ≤ 10,000. Adding/deleting models is admin/manager only and is blocked on completed shipments.
+- Shipments start `active`. Managers can switch them to `completed` (closed to intake and hidden from employees) and re-activate them later; the UI asks for confirmation. Completed shipments remain available to managers under the Completed tab with all stock data retained.
+- Employees only see active shipments; direct access to a completed shipment returns `403` (and is audit-logged). A manager trying to add/edit stock on a completed shipment gets `409 SHIPMENT_COMPLETED`.
+- IMEIs must be exactly 15 digits, numeric only, and unique across the whole inventory. Spaces/dashes from scanners are stripped. Hardware scanners work as keyboards (Enter submits). Single scans report errors via HTTP (400/409); bulk pastes (one per line) return a per-line result list. Each intake action (single or bulk) creates one audit entry; bulk entries carry the complete accepted IMEI list.
 
 **2. Pack an order (all roles)**
 - Order number is required and unique (`ORD-YYYYMMDD-001` suggested; editable). Customer is chosen from the customer directory (searchable picker; inline quick-add only for admins/managers).
@@ -93,7 +97,7 @@ Migrations are applied automatically on every dev-server boot (`server/db/migrat
 - Removing an IMEI (before invoicing) restores it to `in_stock`.
 - "Mark as packed" requires at least one scanned IMEI. Packed orders can still be adjusted until invoiced.
 
-**3. Invoice (all roles can generate/view; register is admin/manager)**
+**3. Invoice (all roles can generate/view; register is read-only for every role)**
 - Only `packed` orders with at least one item can be invoiced.
 - Invoicing creates an immutable `invoices` row with its own sequential number `INV-YYYYMMDD-NNN` (separate from the order number) and sets `status = 'invoiced'`, locking the order — further scans, removals, or pack calls return `409 ORDER_LOCKED`.
 - Grand total is always computed as `Σ(order_item.quantity × order_item.unit_price)` on the server and checked against the sum of line totals, the number of scanned IMEIs, and the stored invoice totals.
@@ -104,7 +108,7 @@ Migrations are applied automatically on every dev-server boot (`server/db/migrat
 Every list screen (`shipments`, `models`, `orders`, `invoices`, `inventory`, `customers`, `suppliers`, `users`, `audit-logs`) has a visible filter bar, sortable columns or sort selector, and pagination backed by the server:
 
 - Common params: `q`, `dateFrom`, `dateTo`, `page`, `pageSize`, `sortBy` (whitelisted per endpoint), `sortDir` (`asc`/`desc`).
-- Endpoint-specific filters: `shipments` (`supplierId`), `models` (`shipmentId`, `supplierId`), `orders` (`status`, `customerId`), `inventory` (`status`, `modelId`, `shipmentId`), `users` (`role`, `status`), `audit-logs` (`action`, `entityType`, `userId`).
+- Endpoint-specific filters: `shipments` (`supplierId`, `status`; employees are always restricted to `active`), `models` (`shipmentId`, `supplierId`), `orders` (`status`, `customerId`, plus `status=open` for draft+packed packing queue), `inventory` (`status`, `modelId`, `shipmentId`), `users` (`role`, `status`), `audit-logs` (`action`, `entityType`, `userId`, `username`, `shipmentId`).
 - Responses are `{ items, total, page, pageSize }` (inventory also returns `counts` and shipment filter options).
 
 ## API reference (`/api`)
@@ -127,13 +131,15 @@ All routes except `/health` and `/auth/login` require a signed-in session. `M` =
 | PATCH | `/users/:id` | Change role / active flag (M) |
 | POST | `/users/:id/password` | Reset a password (M) |
 | GET | `/audit-logs` | Search/filter audit trail (M, read-only) |
-| GET / POST | `/shipments` | List with counts / create (M) |
-| GET | `/shipments/:id` | Shipment with models and their IMEIs (M) |
-| POST | `/shipments/:id/models` | Add a phone model (M) |
+| GET / POST | `/shipments` | List with counts (employees see active only) / create (M) |
+| GET | `/shipments/:id` | Shipment with models and their IMEIs (employees: active only, 403 otherwise; supplier contact hidden) |
+| PATCH | `/shipments/:id/status` | Change shipment `active` ↔ `completed` (M) |
+| POST | `/shipments/:id/models` | Add a phone model to an active shipment (M) |
 | GET | `/models` | Model catalogue with stock counts (sanitized for employees) |
-| DELETE | `/models/:id` | Delete model if it has no IMEIs and is not on an order (M) |
-| GET / POST | `/models/:id/imeis` | List IMEIs (M) / add one or many IMEIs (M) |
-| GET / POST | `/orders` | List with totals / create order |
+| DELETE | `/models/:id` | Delete model if shipment is active and model has no IMEIs/orders (M) |
+| GET | `/models/:id/imeis` | List IMEIs (M) |
+| POST | `/models/:id/imeis` | Add one or many IMEIs to a model on an active shipment (all roles); one grouped `inventory.intake` audit row |
+| GET / POST | `/orders` | List with totals (`status=open` = draft+packed) / create order |
 | GET | `/orders/next-number` | Suggest the next `ORD-YYYYMMDD-NNN` |
 | GET | `/orders/:id` | Order, lines, scanned units and customer details |
 | POST | `/orders/:id/scan` | Scan one IMEI into the order |
@@ -142,7 +148,7 @@ All routes except `/health` and `/auth/login` require a signed-in session. `M` =
 | POST | `/orders/:id/pack` | `draft` → `packed` |
 | POST | `/orders/:id/invoice` | `packed` → `invoiced`; creates invoice, returns payload |
 | GET | `/orders/:id/invoice` | Invoice payload (only when invoiced) |
-| GET | `/invoices` | Invoice register with search/date/sort/pagination (M) |
+| GET | `/invoices` | Read-only invoice register with search/date/sort/pagination (all roles) |
 | GET | `/inventory` | Search/filter IMEI stock ledger, paginated |
 
 Errors are uniform: `{ "error": { "code", "message", "field"?, "fields"? } }`. Validation schemas live in `src/lib/validation.ts` and are imported by both the API and the forms so the rules cannot drift. All SQL goes through Drizzle (parameterised) — no string-concatenated user input. Mutations write to `audit_logs`.
@@ -152,7 +158,7 @@ Errors are uniform: `{ "error": { "code", "message", "field"?, "fields"? } }`. V
 ```
 drizzle/                 SQL migrations + snapshots (0001 is data-preserving hand-authored)
 scripts/db-check.mjs     raw SQLite constraint + trigger smoke test
-e2e-tests/               Playwright specs (critical journey, RBAC, admin screens)
+e2e-tests/               Playwright specs (critical journey, RBAC, shipment lifecycle, navigation)
 server/
   auth/                  bcrypt passwords, signed session cookies
   db/                    schema, connection, migrations, invoice numbering, seed

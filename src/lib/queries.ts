@@ -1,9 +1,13 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { apiFetch } from "./api";
-import type { PartyFormValues, UserRole } from "./validation";
+import type {
+  PartyFormValues,
+  ShipmentStatus,
+  UserRole,
+} from "./validation";
 import type { AuthUser } from "./auth";
 
-export type { UserRole };
+export type { ShipmentStatus, UserRole };
 
 export type Paged<T> = {
   items: T[];
@@ -44,6 +48,7 @@ export type ShipmentSummary = {
   supplierId: number;
   supplierName: string;
   notes: string | null;
+  status: ShipmentStatus;
   modelCount: number;
   totalUnits: number;
   inStock: number;
@@ -80,6 +85,7 @@ export type ShipmentDetail = {
   supplierPhone: string | null;
   supplierEmail: string | null;
   notes: string | null;
+  status: ShipmentStatus;
   models: ShipmentModel[];
 };
 
@@ -285,6 +291,7 @@ export type ShipmentFilters = ListFilters & {
   dateFrom?: string;
   dateTo?: string;
   supplierId?: string;
+  status?: string;
 };
 
 export type ModelFilters = ListFilters & {
@@ -321,6 +328,8 @@ export type AuditFilters = ListFilters & {
   action?: string;
   entityType?: string;
   userId?: string;
+  username?: string;
+  shipmentId?: string;
   dateFrom?: string;
   dateTo?: string;
 };
@@ -457,6 +466,7 @@ export function useShipments(filters: ShipmentFilters = {}, enabled = true) {
     dateFrom: filters.dateFrom,
     dateTo: filters.dateTo,
     supplierId: filters.supplierId,
+    status: filters.status,
     page: filters.page,
     pageSize: filters.pageSize,
     sortBy: filters.sortBy,
@@ -503,6 +513,21 @@ export function useDeleteModel() {
   return useMutation({
     mutationFn: (modelId: number) =>
       apiFetch<{ ok: true }>(`/models/${modelId}`, { method: "DELETE" }),
+    onSuccess: invalidate,
+  });
+}
+
+export function useUpdateShipmentStatus(shipmentId: number) {
+  const invalidate = useInvalidateAll();
+  return useMutation({
+    mutationFn: (status: ShipmentStatus) =>
+      patch<{
+        id: number;
+        shipmentDate: string;
+        supplierId: number;
+        supplierName: string;
+        status: ShipmentStatus;
+      }>(`/shipments/${shipmentId}/status`, { status }),
     onSuccess: invalidate,
   });
 }
@@ -746,6 +771,8 @@ export function useAuditLogs(filters: AuditFilters = {}, enabled = true) {
     action: filters.action,
     entityType: filters.entityType,
     userId: filters.userId,
+    username: filters.username,
+    shipmentId: filters.shipmentId,
     dateFrom: filters.dateFrom,
     dateTo: filters.dateTo,
     page: filters.page,

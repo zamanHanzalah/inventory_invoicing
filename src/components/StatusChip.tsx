@@ -1,9 +1,23 @@
 import { cn } from "@/lib/utils";
-import type { InventoryStatus, OrderStatus } from "@/lib/queries";
+import type {
+  InventoryStatus,
+  OrderStatus,
+  ShipmentStatus,
+} from "@/lib/queries";
 
-type AnyStatus = InventoryStatus | OrderStatus;
+type AnyStatus = InventoryStatus | OrderStatus | ShipmentStatus;
 
 const STYLES: Record<AnyStatus, { label: string; className: string; dot: string }> = {
+  active: {
+    label: "Active",
+    className: "bg-[hsl(168_55%_93%)] text-[hsl(173_65%_20%)] ring-1 ring-inset ring-[hsl(168_40%_78%)]",
+    dot: "bg-[hsl(168_60%_34%)]",
+  },
+  completed: {
+    label: "Completed",
+    className: "bg-secondary text-secondary-foreground ring-1 ring-inset ring-border",
+    dot: "bg-muted-foreground",
+  },
   in_stock: {
     label: "In stock",
     className: "bg-[hsl(168_55%_93%)] text-[hsl(173_65%_20%)] ring-1 ring-inset ring-[hsl(168_40%_78%)]",

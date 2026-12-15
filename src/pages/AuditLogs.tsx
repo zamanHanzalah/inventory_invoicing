@@ -1,5 +1,5 @@
-import { useEffect, useState } from "react";
-import { ScrollText } from "lucide-react";
+import { Fragment, useEffect, useState } from "react";
+import { ChevronDown, ScrollText } from "lucide-react";
 import { PageHeader } from "@/components/PageHeader";
 import { EmptyState } from "@/components/EmptyState";
 import {
@@ -16,6 +16,7 @@ import {
 } from "@/components/SortableHeader";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
 import {
   Dialog,
   DialogContent,
@@ -23,9 +24,22 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
-import { useAuditLogs, type AuditLogRow } from "@/lib/queries";
+import { useAuditLogs, useShipments, type AuditLogRow } from "@/lib/queries";
 import { useDebouncedValue } from "@/hooks/useDebouncedValue";
-import { formatDateTimeWithTime } from "@/lib/format";
+import {
+  auditContext,
+  auditImeis,
+  auditImeiCount,
+  formatAuditDetails,
+  parseAuditDetails,
+  summarizeAudit,
+} from "@/lib/auditFormat";
+import {
+  formatDateOnly,
+  formatDateTimeWithTime,
+  plural,
+  shipmentLabel,
+} from "@/lib/format";
 import { cn } from "@/lib/utils";
 
 const ACTION_OPTIONS = [
@@ -41,6 +55,8 @@ const ACTION_OPTIONS = [
   "supplier.update",
   "supplier.delete",
   "shipment.create",
+  "shipment.complete",
+  "shipment.reactivate",
   "model.create",
   "model.delete",
   "inventory.intake",
@@ -57,32 +73,26 @@ const ACTION_OPTIONS = [
   "user.password_change",
 ];
 
-const ENTITY_OPTIONS = [
-  "auth",
-  "user",
-  "customer",
-  "supplier",
-  "shipment",
-  "phone_model",
-  "inventory_item",
-  "order",
-  "endpoint",
+const ENTITY_OPTIONS: Array<{ value: string; label: string }> = [
+  { value: "shipment", label: "Shipment" },
+  { value: "inventory_item", label: "Inventory / IMEI" },
+  { value: "phone_model", label: "Phone model" },
+  { value: "order", label: "Order" },
+  { value: "customer", label: "Customer" },
+  { value: "supplier", label: "Supplier" },
+  { value: "user", label: "User" },
+  { value: "auth", label: "Auth" },
+  { value: "endpoint", label: "Unauthorized access (403)" },
 ];
-
-function prettyDetails(details: string | null): string {
-  if (!details) return "No additional details.";
-  try {
-    return JSON.stringify(JSON.parse(details), null, 2);
-  } catch {
-    return details;
-  }
-}
 
 export default function AuditLogs() {
   const [search, setSearch] = useState("");
   const q = useDebouncedValue(search, 250);
+  const [usernameInput, setUsernameInput] = useState("");
+  const username = useDebouncedValue(usernameInput, 250);
   const [action, setAction] = useState("");
   const [entityType, setEntityType] = useState("");
+  const [shipmentId, setShipmentId] = useState("");
   const [dateFrom, setDateFrom] = useState("");
   const [dateTo, setDateTo] = useState("");
   const [page, setPage] = useState(1);
@@ -91,15 +101,28 @@ export default function AuditLogs() {
     sortDir: "desc",
   });
   const [selected, setSelected] = useState<AuditLogRow | null>(null);
+  const [expandedId, setExpandedId] = useState<number | null>(null);
 
   useEffect(() => {
     setPage(1);
-  }, [q, action, entityType, dateFrom, dateTo, sort.sortBy, sort.sortDir]);
+  }, [
+    q,
+    username,
+    action,
+    entityType,
+    shipmentId,
+    dateFrom,
+    dateTo,
+    sort.sortBy,
+    sort.sortDir,
+  ]);
 
   const { data, isLoading, isError, isFetching } = useAuditLogs({
     q,
+    username,
     action,
     entityType,
+    shipmentId,
     dateFrom,
     dateTo,
     page,
@@ -107,37 +130,62 @@ export default function AuditLogs() {
     sortDir: sort.sortDir,
   });
 
+  const { data: shipmentsData } = useShipments({
+    page: 1,
+    pageSize: 100,
+    sortBy: "shipmentDate",
+    sortDir: "desc",
+  });
+  const shipmentOptions = shipmentsData?.items ?? [];
+
   const handleSort = (key: string) =>
     setSort((previous) => toggleSort(previous, key, "desc"));
 
   const hasFilters = Boolean(
-    search || action || entityType || dateFrom || dateTo,
+    search || usernameInput || action || entityType || shipmentId || dateFrom || dateTo,
   );
 
   const clearFilters = () => {
     setSearch("");
+    setUsernameInput("");
     setAction("");
     setEntityType("");
+    setShipmentId("");
     setDateFrom("");
     setDateTo("");
+    setExpandedId(null);
   };
+
+  const selectedDetails = selected ? parseAuditDetails(selected.details) : null;
+  const selectedImeis = auditImeis(selectedDetails);
 
   return (
     <div>
       <PageHeader
         eyebrow="Security"
         title="Audit log"
-        description="Append-only record of sign-ins, permission denials, stock changes, order actions and account management. Entries cannot be edited or deleted."
+        description="Append-only record of sign-ins, permission denials, stock intake, shipments, order actions and account management. Entries cannot be edited or deleted."
       />
 
       <FilterBar hasFilters={hasFilters} onClear={clearFilters}>
         <FilterSearch
           value={search}
           onChange={setSearch}
-          placeholder="Search action, entity, user or details"
+          placeholder="Search action, entity or details"
           ariaLabel="Search audit log"
           className="min-w-[240px] flex-1"
         />
+        <FilterField label="User" className="lg:w-44">
+          <Input
+            value={usernameInput}
+            onChange={(event) => setUsernameInput(event.target.value)}
+            placeholder="Username"
+            aria-label="Filter by username"
+            autoComplete="off"
+            spellCheck={false}
+            className="h-12 rounded-2xl border-border bg-card px-3.5 text-[15px]"
+          />
+        </FilterField>
         <FilterField label="Action" className="lg:w-52">
           <select
             value={action}
@@ -153,7 +201,7 @@ export default function AuditLogs() {
             ))}
           </select>
         </FilterField>
-        <FilterField label="Entity" className="lg:w-44">
+        <FilterField label="Entity" className="lg:w-52">
           <select
             value={entityType}
             onChange={(event) => setEntityType(event.target.value)}
@@ -161,9 +209,25 @@ export default function AuditLogs() {
             className={filterControlClass}
           >
             <option value="">All entities</option>
-            {ENTITY_OPTIONS.map((value) => (
-              <option key={value} value={value}>
-                {value}
+            {ENTITY_OPTIONS.map((option) => (
+              <option key={option.value} value={option.value}>
+                {option.label}
+              </option>
+            ))}
+          </select>
+        </FilterField>
+        <FilterField label="Shipment" className="lg:w-60">
+          <select
+            value={shipmentId}
+            onChange={(event) => setShipmentId(event.target.value)}
+            aria-label="Filter by shipment"
+            className={filterControlClass}
+          >
+            <option value="">All shipments</option>
+            {shipmentOptions.map((shipment) => (
+              <option key={shipment.id} value={String(shipment.id)}>
+                {shipmentLabel(shipment.id)} · {formatDateOnly(shipment.shipmentDate)} ·{" "}
+                {shipment.supplierName}
               </option>
             ))}
           </select>
@@ -206,7 +270,7 @@ export default function AuditLogs() {
           title={hasFilters ? "No audit entries match those filters" : "No audit entries yet"}
           description={
             hasFilters
-              ? "Try a different search term, action or date range."
+              ? "Try a different search term, user, action, shipment or date range."
               : "Actions will appear here as people sign in and work with records."
           }
         />
@@ -219,7 +283,7 @@ export default function AuditLogs() {
             )}
           >
             <div className="overflow-x-auto">
-              <table className="data-table min-w-[980px]">
+              <table className="data-table min-w-[1080px]">
                 <thead>
                   <tr>
                     <SortableHeader
@@ -252,40 +316,103 @@ export default function AuditLogs() {
                   </tr>
                 </thead>
                 <tbody>
-                  {data.items.map((entry) => (
-                    <tr key={entry.id}>
-                      <td className="whitespace-nowrap font-mono text-[13px] text-muted-foreground tabular-nums">
-                        {formatDateTimeWithTime(entry.createdAt)}
-                      </td>
-                      <td className="whitespace-nowrap font-medium">
-                        {entry.username ?? "system"}
-                      </td>
-                      <td className="whitespace-nowrap">
-                        <span className="rounded-lg bg-secondary px-2 py-0.5 font-mono text-[12px] font-medium tracking-[0.02em]">
-                          {entry.action}
-                        </span>
-                      </td>
-                      <td className="whitespace-nowrap">{entry.entityType}</td>
-                      <td className="whitespace-nowrap font-mono text-[13px] text-muted-foreground">
-                        {entry.entityId ?? "—"}
-                      </td>
-                      <td className="max-w-[280px]">
-                        <p className="truncate font-mono text-[12px] text-muted-foreground">
-                          {entry.details ?? "—"}
-                        </p>
-                      </td>
-                      <td className="whitespace-nowrap text-right">
-                        <Button
-                          type="button"
-                          variant="outline"
-                          onClick={() => setSelected(entry)}
-                          className="h-10 rounded-xl border-border bg-card px-3 text-[14px]"
-                        >
-                          Details
-                        </Button>
-                      </td>
-                    </tr>
-                  ))}
+                  {data.items.map((entry) => {
+                    const parsed = parseAuditDetails(entry.details);
+                    const imeis = auditImeis(parsed);
+                    const imeiCount = auditImeiCount(parsed, imeis);
+                    const summary = summarizeAudit(
+                      entry.action,
+                      parsed,
+                      entry.details,
+                    );
+                    const context = auditContext(entry.action, parsed);
+                    const canExpand = imeis.length > 0;
+                    const expanded = expandedId === entry.id;
+                    return (
+                      <Fragment key={entry.id}>
+                        <tr>
+                          <td className="whitespace-nowrap font-mono text-[13px] text-muted-foreground tabular-nums">
+                            {formatDateTimeWithTime(entry.createdAt)}
+                          </td>
+                          <td className="whitespace-nowrap font-medium">
+                            {entry.username ?? "system"}
+                          </td>
+                          <td className="whitespace-nowrap">
+                            <span className="rounded-lg bg-secondary px-2 py-0.5 font-mono text-[12px] font-medium tracking-[0.02em]">
+                              {entry.action}
+                            </span>
+                          </td>
+                          <td className="whitespace-nowrap">{entry.entityType}</td>
+                          <td className="whitespace-nowrap font-mono text-[13px] text-muted-foreground">
+                            {entry.entityId ?? "—"}
+                          </td>
+                          <td className="min-w-[240px] max-w-[380px]">
+                            <p className="text-[13.5px] font-medium leading-snug text-foreground">
+                              {summary}
+                            </p>
+                            {context.length > 0 ? (
+                              <p className="mt-1 truncate font-mono text-[11px] uppercase tracking-[0.06em] text-muted-foreground">
+                                {context.join(" · ")}
+                              </p>
+                            ) : null}
+                            {canExpand ? (
+                              <button
+                                type="button"
+                                aria-expanded={expanded}
+                                onClick={() =>
+                                  setExpandedId(expanded ? null : entry.id)
+                                }
+                                className="mt-1.5 inline-flex items-center gap-1 rounded-lg bg-secondary px-2 py-1 font-mono text-[11px] font-medium uppercase tracking-[0.06em] text-foreground transition-colors hover:bg-secondary/80"
+                              >
+                                {expanded ? "Hide IMEIs" : "Show IMEIs"} ({imeiCount})
+                                <ChevronDown
+                                  className={cn(
+                                    "h-3.5 w-3.5 transition-transform",
+                                    expanded && "rotate-180",
+                                  )}
+                                  aria-hidden="true"
+                                />
+                              </button>
+                            ) : null}
+                          </td>
+                          <td className="whitespace-nowrap text-right">
+                            <Button
+                              type="button"
+                              variant="outline"
+                              onClick={() => setSelected(entry)}
+                              className="h-10 rounded-xl border-border bg-card px-3 text-[14px]"
+                            >
+                              Details
+                            </Button>
+                          </td>
+                        </tr>
+                        {expanded ? (
+                          <tr className="bg-secondary/30">
+                            <td colSpan={7} className="!py-4">
+                              <div className="flex flex-col gap-2">
+                                <p className="eyebrow">
+                                  {entry.action === "inventory.intake"
+                                    ? "Added IMEIs"
+                                    : "IMEIs"}{" "}
+                                  ({imeis.length})
+                                </p>
+                                <ul className="flex flex-wrap gap-1.5">
+                                  {imeis.map((imei) => (
+                                    <li
+                                      key={imei}
+                                      className="rounded-lg border border-[hsl(168_40%_80%)] bg-[hsl(168_55%_95%)] px-2 py-1 font-mono text-[12px] tracking-[0.06em] text-[hsl(173_60%_20%)]"
+                                    >
+                                      {imei}
+                                    </li>
+                                  ))}
+                                </ul>
+                              </div>
+                            </td>
+                          </tr>
+                        ) : null}
+                      </Fragment>
+                    );
+                  })}
                 </tbody>
               </table>
             </div>
@@ -322,8 +449,35 @@ export default function AuditLogs() {
                 : ""}
             </DialogDescription>
           </DialogHeader>
+          {selected ? (
+            <p className="rounded-2xl border border-border/80 bg-secondary/50 px-3.5 py-2.5 text-[14px] font-medium">
+              {summarizeAudit(
+                selected.action,
+                parseAuditDetails(selected.details),
+                selected.details,
+              )}
+            </p>
+          ) : null}
+          {selectedImeis.length > 0 ? (
+            <div className="flex flex-col gap-2">
+              <p className="eyebrow">
+                {selectedImeis.length}{" "}
+                {plural(selectedImeis.length, "IMEI")} added
+              </p>
+              <ul className="flex max-h-48 flex-wrap gap-1.5 overflow-y-auto rounded-2xl border border-border/80 bg-card p-3">
+                {selectedImeis.map((imei) => (
+                  <li
+                    key={imei}
+                    className="rounded-lg border border-[hsl(168_40%_80%)] bg-[hsl(168_55%_95%)] px-2 py-1 font-mono text-[12px] tracking-[0.06em] text-[hsl(173_60%_20%)]"
+                  >
+                    {imei}
+                  </li>
+                ))}
+              </ul>
+            </div>
+          ) : null}
           <pre className="max-h-[45vh] overflow-auto rounded-2xl border border-border/80 bg-secondary/40 p-4 font-mono text-[13px] leading-relaxed">
-            {prettyDetails(selected?.details ?? null)}
+            {formatAuditDetails(selected?.details ?? null)}
           </pre>
           <p className="text-[13px] text-muted-foreground">
             Audit entries are append-only and cannot be edited or deleted.

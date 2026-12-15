@@ -1,5 +1,5 @@
 import { Router } from "express";
-import { and, asc, desc, eq, like, sql } from "drizzle-orm";
+import { and, asc, desc, eq, inArray, like, sql } from "drizzle-orm";
 import { db } from "../../db/client";
 import {
   customers,
@@ -59,9 +59,11 @@ ordersRouter.get("/orders", (req, res) => {
       customers.phone,
       customers.email,
     ]),
-    statusRaw && (ORDER_STATUSES as readonly string[]).includes(statusRaw)
-      ? eq(orders.status, statusRaw)
-      : undefined,
+    statusRaw === "open"
+      ? inArray(orders.status, ["draft", "packed"])
+      : statusRaw && (ORDER_STATUSES as readonly string[]).includes(statusRaw)
+        ? eq(orders.status, statusRaw)
+        : undefined,
     customerId ? eq(orders.customerId, customerId) : undefined,
     dateRangeFilter(orders.createdAt, list),
   ]);

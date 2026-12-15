@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { ChevronDown, Trash2 } from "lucide-react";
+import { ChevronDown, Lock, Trash2 } from "lucide-react";
 import { toast } from "sonner";
 import { formatMoney } from "@/lib/format";
 import { useDeleteModel, type ShipmentModel } from "@/lib/queries";
@@ -9,7 +9,15 @@ import { Button } from "@/components/ui/button";
 import { MonoChip } from "@/components/MonoChip";
 import { ImeiIntake } from "./ImeiIntake";
 
-export function ModelCard({ model }: { model: ShipmentModel }) {
+export function ModelCard({
+  model,
+  canManage,
+  canIntake,
+}: {
+  model: ShipmentModel;
+  canManage: boolean;
+  canIntake: boolean;
+}) {
   const [expanded, setExpanded] = useState(model.imeis.length <= 8);
   const deleteModel = useDeleteModel();
 
@@ -41,7 +49,7 @@ export function ModelCard({ model }: { model: ShipmentModel }) {
           </div>
         </div>
 
-        {model.total === 0 ? (
+        {canManage && canIntake && model.total === 0 ? (
           <Button
             type="button"
             variant="ghost"
@@ -56,7 +64,14 @@ export function ModelCard({ model }: { model: ShipmentModel }) {
         ) : null}
       </div>
 
-      <ImeiIntake modelId={model.id} />
+      {canIntake ? (
+        <ImeiIntake modelId={model.id} />
+      ) : (
+        <p className="mt-4 flex items-center gap-2 rounded-2xl border border-border/80 bg-secondary/50 px-3.5 py-2.5 text-[13px] text-muted-foreground">
+          <Lock className="h-3.5 w-3.5 shrink-0" />
+          This shipment is completed. Re-activate it to add more IMEIs.
+        </p>
+      )}
 
       <div className="mt-4 border-t border-border/70 pt-3">
         <button

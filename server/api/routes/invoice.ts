@@ -5,7 +5,7 @@ import { customers, invoices, orders, users } from "../../db/schema";
 import { MESSAGES } from "../../../src/lib/validation";
 import { conflict, notFound, parseId } from "../errors";
 import { buildInvoicePayload } from "../orderData";
-import { requireAuth, requireManager } from "../middleware/auth";
+import { requireAuth } from "../middleware/auth";
 import {
   combine,
   dateRangeFilter,
@@ -40,8 +40,8 @@ invoiceRouter.get("/orders/:id/invoice", requireAuth, (req, res) => {
   res.json(invoice);
 });
 
-/** Invoice register: search, date filter, sort and paginate (admin/manager). */
-invoiceRouter.get("/invoices", requireAuth, requireManager, (req, res) => {
+/** Invoice register: search, date filter, sort and paginate (read-only for every role). */
+invoiceRouter.get("/invoices", requireAuth, (req, res) => {
   const list = parseListQuery(req);
 
   const filters = combine([

@@ -18,11 +18,12 @@ import {
   AppError,
   badRequest,
   conflict,
+  forbidden,
   notFound,
   parseBody,
   parseId,
 } from "../errors";
-import { logAudit } from "../audit";
+import { logAudit, logPermissionDenied } from "../audit";
 import { currentUser, requireAuth, requireManager } from "../middleware/auth";
 import {
   combine,
@@ -125,11 +126,14 @@ modelsRouter.post("/shipments/:id/models", requireAuth, requireManager, (req, re
   const input = parseBody(phoneModelInputSchema, req.body);
 
   const shipment = db
-    .select({ id: shipments.id })
+    .select({ id: shipments.id, status: shipments.status })
     .from(shipments)
     .where(eq(shipments.id, shipmentId))
     .get();
   if (!shipment) throw notFound(MESSAGES.shipmentNotFound, "SHIPMENT_NOT_FOUND");
+  if (shipment.status === "completed") {
+    throw conflict(MESSAGES.shipmentCompleted, "SHIPMENT_COMPLETED");
+  }
 
   const created = db
     .insert(phoneModels)
@@ -149,6 +153,7 @@ modelsRouter.post("/shipments/:id/models", requireAuth, requireManager, (req, re
     entityId: created.id,
     details: {
       shipmentId,
+      modelId: created.id,
       modelName: created.modelName,
       unitPrice: created.unitPrice,
     },
@@ -162,11 +167,20 @@ modelsRouter.delete("/models/:id", requireAuth, requireManager, (req, res) => {
   const id = parseId(req.params.id, "model id");
 
   const model = db
-    .select({ id: phoneModels.id, modelName: phoneModels.modelName })
+    .select({
+      id: phoneModels.id,
+      modelName: phoneModels.modelName,
+      shipmentId: phoneModels.shipmentId,
+      shipmentStatus: shipments.status,
+    })
     .from(phoneModels)
+    .innerJoin(shipments, eq(shipments.id, phoneModels.shipmentId))
     .where(eq(phoneModels.id, id))
     .get();
   if (!model) throw notFound(MESSAGES.modelNotFound, "MODEL_NOT_FOUND");
+  if (model.shipmentStatus === "completed") {
+    throw conflict(MESSAGES.shipmentCompleted, "SHIPMENT_COMPLETED");
+  }
 
   const stock = db
     .select({ count: sql<number>`count(*)` })
@@ -200,7 +214,11 @@ modelsRouter.delete("/models/:id", requireAuth, requireManager, (req, res) => {
     action: "model.delete",
     entityType: "phone_model",
     entityId: id,
-    details: { modelName: model.modelName },
+    details: {
+      shipmentId: model.shipmentId,
+      modelId: id,
+      modelName: model.modelName,
+    },
   });
   res.json({ ok: true });
 });
@@ -232,9 +250,10 @@ modelsRouter.get("/models/:id/imeis", requireAuth, requireManager, (req, res) =>
   res.json(items);
 });
 
-/** IMEI intake: accepts { imei } or { imeis: [...] }. */
-modelsRouter.post("/models/:id/imeis", requireAuth, requireManager, (req, res) => {
+/** IMEI intake: accepts { imei } or { imeis: [...] }. Any role may add stock to an active shipment. */
+modelsRouter.post("/models/:id/imeis", requireAuth, (req, res) => {
   const actor = currentUser(req);
+  const isManager = actor.role === "admin" || actor.role === "manager";
   const id = parseId(req.params.id, "model id");
   const body = (req.body ?? {}) as { imei?: unknown; imeis?: unknown };
 
@@ -258,11 +277,33 @@ modelsRouter.post("/models/:id/imeis", requireAuth, requireManager, (req, res) =
   }
 
   const model = db
-    .select()
+    .select({
+      id: phoneModels.id,
+      modelName: phoneModels.modelName,
+      shipmentId: phoneModels.shipmentId,
+      shipmentStatus: shipments.status,
+    })
     .from(phoneModels)
+    .innerJoin(shipments, eq(shipments.id, phoneModels.shipmentId))
     .where(eq(phoneModels.id, id))
     .get();
   if (!model) throw notFound(MESSAGES.modelNotFound, "MODEL_NOT_FOUND");
+
+  if (model.shipmentStatus === "completed") {
+    if (!isManager) {
+      logPermissionDenied(req, {
+        entityType: "shipment",
+        entityId: model.shipmentId,
+        details: {
+          reason: "shipment_completed",
+          shipmentStatus: model.shipmentStatus,
+          phoneModelId: id,
+        },
+      });
+      throw forbidden(MESSAGES.shipmentCompletedForbidden);
+    }
+    throw conflict(MESSAGES.shipmentCompleted, "SHIPMENT_COMPLETED");
+  }
 
   const nowIso = new Date().toISOString();
   const single = rawList.length === 1;
@@ -325,17 +366,19 @@ modelsRouter.post("/models/:id/imeis", requireAuth, requireManager, (req, res) =
   const added = addedImeis.length;
 
   if (added > 0) {
+    // One grouped audit row per intake action, with the complete IMEI list.
     logAudit({
       userId: actor.id,
       action: "inventory.intake",
-      entityType: "phone_model",
-      entityId: id,
+      entityType: "inventory_item",
+      entityId: null,
       details: {
-        modelId: id,
-        modelName: model.modelName,
-        added,
+        shipmentId: model.shipmentId,
+        phoneModelId: id,
+        phoneModelName: model.modelName,
+        count: added,
         rejected: results.length - added,
-        imeis: addedImeis.slice(0, 50),
+        imeis: addedImeis,
       },
     });
   }
@@ -345,9 +388,15 @@ modelsRouter.post("/models/:id/imeis", requireAuth, requireManager, (req, res) =
     logAudit({
       userId: actor.id,
       action: "inventory.intake_rejected",
-      entityType: "phone_model",
-      entityId: id,
-      details: { modelId: id, input: rawList[0], message },
+      entityType: "inventory_item",
+      entityId: null,
+      details: {
+        shipmentId: model.shipmentId,
+        phoneModelId: id,
+        phoneModelName: model.modelName,
+        input: rawList[0],
+        message,
+      },
     });
     if (message === MESSAGES.imeiDuplicate) {
       throw conflict(message, "IMEI_DUPLICATE", "imei");

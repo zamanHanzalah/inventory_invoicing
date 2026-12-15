@@ -102,8 +102,8 @@ inventoryRouter.get("/inventory", requireAuth, (req, res) => {
     .from(inventoryItems)
     .get();
 
-  // Lightweight shipment filter options (id + label pieces, no supplier info
-  // for employees since the shipments API is admin/manager-only).
+  // Lightweight shipment filter options. Employees only get active shipments
+  // (and no supplier info) since completed shipments aren't available to them.
   const shipmentOptions = db
     .selectDistinct({
       id: shipments.id,
@@ -113,6 +113,7 @@ inventoryRouter.get("/inventory", requireAuth, (req, res) => {
     .from(shipments)
     .innerJoin(phoneModels, eq(phoneModels.shipmentId, shipments.id))
     .innerJoin(suppliers, eq(suppliers.id, shipments.supplierId))
+    .where(isManager ? undefined : eq(shipments.status, "active"))
     .orderBy(desc(shipments.shipmentDate), desc(shipments.id))
     .all();
 

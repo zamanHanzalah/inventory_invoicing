@@ -24,6 +24,10 @@ export const MESSAGES = {
     "This order has been invoiced and is locked. No further IMEIs can be added or removed.",
   orderNumberTaken: "Order number is already in use.",
   invalidCredentials: "Invalid username or password.",
+  shipmentCompleted:
+    "This shipment is completed. Re-activate it before adding more stock.",
+  shipmentCompletedForbidden:
+    "This shipment is completed and is no longer available.",
 } as const;
 
 /** Today's date as a local YYYY-MM-DD string (no UTC drift). */
@@ -209,6 +213,17 @@ export const shipmentFormSchema = z.object({
 });
 export type ShipmentFormValues = z.infer<typeof shipmentFormSchema>;
 export const shipmentInputSchema = shipmentFormSchema;
+
+export const SHIPMENT_STATUSES = ["active", "completed"] as const;
+export type ShipmentStatus = (typeof SHIPMENT_STATUSES)[number];
+
+export const shipmentStatusSchema = z.enum(SHIPMENT_STATUSES, {
+  errorMap: () => ({ message: "Select a valid shipment status." }),
+});
+
+export const shipmentStatusUpdateSchema = z.object({
+  status: shipmentStatusSchema,
+});
 
 /* ------------------------------------------------------------- phone models */
 

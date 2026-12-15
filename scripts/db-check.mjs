@@ -19,6 +19,7 @@ db.pragma("foreign_keys = ON");
 for (const file of [
   "drizzle/0000_auto.sql",
   "drizzle/0001_customers_auth.sql",
+  "drizzle/0002_auto.sql",
 ]) {
   const sqlText = readFileSync(path.join(root, file), "utf8");
   const statements = sqlText
@@ -66,6 +67,8 @@ const cases = [
   // Shipments
   ["garbage shipment date", "INSERT INTO shipments (shipment_date, supplier_id) VALUES ('15/01/2024', 1)"],
   ["shipment with unknown supplier", "INSERT INTO shipments (shipment_date, supplier_id) VALUES ('2024-01-15', 999)"],
+  ["invalid shipment status", "INSERT INTO shipments (shipment_date, supplier_id, status) VALUES ('2024-01-15', 1, 'archived')"],
+  ["updating a shipment to an invalid status", "UPDATE shipments SET status = 'archived' WHERE id = 1"],
   ["deleting a supplier that has shipments", "DELETE FROM suppliers WHERE id = 1"],
   // Suppliers & customers
   ["empty supplier name", `INSERT INTO suppliers (name, created_at, updated_at) VALUES ('   ', '${now}', '${now}')`],

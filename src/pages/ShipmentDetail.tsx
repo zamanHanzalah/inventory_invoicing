@@ -1,11 +1,14 @@
-import { useParams } from "react-router-dom";
+import { useState } from "react";
+import { Link, useParams } from "react-router-dom";
 import { useForm } from "react-hook-form";
 import { zodResolver } from "@hookform/resolvers/zod";
-import { Loader2, Plus } from "lucide-react";
+import { Archive, Loader2, Plus, RotateCcw, ShieldAlert } from "lucide-react";
 import { toast } from "sonner";
 import { PageHeader } from "@/components/PageHeader";
 import { ModelCard } from "@/components/shipments/ModelCard";
 import { EmptyState } from "@/components/EmptyState";
+import { StatusChip } from "@/components/StatusChip";
+import { ConfirmDialog } from "@/components/ConfirmDialog";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -18,7 +21,12 @@ import {
   FormMessage,
 } from "@/components/ui/form";
 import { ApiError } from "@/lib/api";
-import { useAddModel, useShipment } from "@/lib/queries";
+import { useAuth } from "@/lib/auth";
+import {
+  useAddModel,
+  useShipment,
+  useUpdateShipmentStatus,
+} from "@/lib/queries";
 import { formatDateOnly, plural, shipmentLabel } from "@/lib/format";
 import {
   phoneModelFormSchema,
@@ -28,10 +36,15 @@ import {
 export default function ShipmentDetail() {
   const params = useParams();
   const shipmentId = Number(params.id);
-  const { data: shipment, isLoading, isError } = useShipment(
+  const { canManage } = useAuth();
+  const { data: shipment, isLoading, isError, error } = useShipment(
     Number.isFinite(shipmentId) ? shipmentId : null,
   );
   const addModel = useAddModel(Number.isFinite(shipmentId) ? shipmentId : 0);
+  const updateStatus = useUpdateShipmentStatus(
+    Number.isFinite(shipmentId) ? shipmentId : 0,
+  );
+  const [confirmOpen, setConfirmOpen] = useState(false);
 
   const form = useForm<PhoneModelFormValues>({
     resolver: zodResolver(phoneModelFormSchema),
@@ -77,15 +90,54 @@ export default function ShipmentDetail() {
   }
 
   if (isError || !shipment) {
+    const forbidden = error instanceof ApiError && error.status === 403;
     return (
-      <div className="panel p-6 text-sm text-destructive">
-        That shipment could not be found.
+      <div className="panel mx-auto max-w-lg p-8 text-center">
+        <span className="mx-auto grid h-14 w-14 place-items-center rounded-2xl bg-destructive/10 text-destructive">
+          <ShieldAlert className="h-7 w-7" />
+        </span>
+        <p className="eyebrow mt-5">
+          {forbidden ? "Shipment unavailable" : "Not found"}
+        </p>
+        <h1 className="mt-1.5 font-display text-2xl font-semibold tracking-tight">
+          {forbidden
+            ? "This shipment isn't available"
+            : "That shipment could not be found"}
+        </h1>
+        <p className="mt-2 text-[15px] leading-relaxed text-muted-foreground">
+          {forbidden
+            ? "Completed shipments are no longer available for stock intake. Ask an admin or manager if you need access."
+            : "It may have been removed, or the link is incorrect."}
+        </p>
+        <Button asChild className="mt-6 h-11 rounded-2xl px-5">
+          <Link to="/shipments">Back to shipments</Link>
+        </Button>
       </div>
     );
   }
 
+  const isActive = shipment.status === "active";
   const inStock = shipment.models.reduce((sum, model) => sum + model.inStock, 0);
   const sold = shipment.models.reduce((sum, model) => sum + model.sold, 0);
+  const nextStatus = isActive ? "completed" : "active";
+
+  const handleStatusChange = async () => {
+    try {
+      await updateStatus.mutateAsync(nextStatus);
+      toast.success(
+        nextStatus === "completed"
+          ? "Shipment marked as completed."
+          : "Shipment re-activated — employees can add IMEIs again.",
+      );
+      setConfirmOpen(false);
+    } catch (err) {
+      toast.error(
+        err instanceof ApiError
+          ? err.message
+          : "Could not update the shipment status.",
+      );
+    }
+  };
 
   return (
     <div>
@@ -102,9 +154,49 @@ export default function ShipmentDetail() {
             .filter(Boolean)
             .join(" · ") ||
           shipment.notes ||
-          "Add the phone models on this delivery, then scan the IMEI of every unit as it is unpacked."
+          (canManage
+            ? "Add the phone models on this delivery, then scan the IMEI of every unit as it is unpacked."
+            : "Select a phone model and scan the IMEI of each unit as it is unpacked.")
+        }
+        actions={
+          <div className="flex flex-wrap items-center gap-2">
+            <StatusChip status={shipment.status} />
+            {canManage ? (
+              <Button
+                type="button"
+                variant={isActive ? "default" : "outline"}
+                onClick={() => setConfirmOpen(true)}
+                disabled={updateStatus.isPending}
+                className="h-11 rounded-2xl px-4 text-[14px]"
+              >
+                {isActive ? (
+                  <Archive className="mr-1.5 h-4 w-4" />
+                ) : (
+                  <RotateCcw className="mr-1.5 h-4 w-4" />
+                )}
+                {isActive ? "Complete shipment" : "Re-activate shipment"}
+              </Button>
+            ) : null}
+          </div>
         }
       />
+
+      {!isActive ? (
+        <div className="mb-5 flex items-start gap-3 rounded-3xl border border-[hsl(36_80%_70%)] bg-[hsl(36_92%_93%)] p-4 text-[hsl(26_72%_24%)]">
+          <span className="grid h-10 w-10 shrink-0 place-items-center rounded-2xl bg-[hsl(36_90%_84%)]">
+            <Archive className="h-5 w-5" />
+          </span>
+          <div>
+            <p className="font-display text-base font-semibold tracking-tight">
+              This shipment is completed
+            </p>
+            <p className="mt-0.5 text-[14px] leading-relaxed">
+              It is closed for stock intake and hidden from employees.
+              Re-activate it to add more phone models or scan more IMEIs.
+            </p>
+          </div>
+        </div>
+      ) : null}
 
       <div className="mb-6 grid grid-cols-3 gap-3">
         {[
@@ -124,87 +216,93 @@ export default function ShipmentDetail() {
         ))}
       </div>
 
-      <section className="panel mb-6 p-5">
-        <p className="eyebrow mb-3">Add a phone model</p>
-        <Form {...form}>
-          <form
-            onSubmit={form.handleSubmit(onSubmit)}
-            className="grid gap-4 sm:grid-cols-[1fr_180px_auto] sm:items-start"
-            noValidate
-          >
-            <FormField
-              control={form.control}
-              name="modelName"
-              render={({ field }) => (
-                <FormItem>
-                  <FormLabel className="eyebrow">Model name</FormLabel>
-                  <FormControl>
-                    <Input
-                      placeholder="iPhone 14 Pro Max 128g Red"
-                      maxLength={100}
-                      autoComplete="off"
-                      className="h-12 rounded-2xl border-border bg-card px-4"
-                      {...field}
-                    />
-                  </FormControl>
-                  <div className="flex items-start justify-between gap-2">
-                    <FormMessage className="field-error" />
-                    <span className="ml-auto mt-1.5 font-mono text-[11px] text-muted-foreground">
-                      {modelNameValue.length}/100
-                    </span>
-                  </div>
-                </FormItem>
-              )}
-            />
-
-            <FormField
-              control={form.control}
-              name="unitPrice"
-              render={({ field }) => (
-                <FormItem>
-                  <FormLabel className="eyebrow">Unit price</FormLabel>
-                  <div className="relative">
-                    <span className="pointer-events-none absolute left-3.5 top-1/2 -translate-y-1/2 font-mono text-sm text-muted-foreground">
-                      $
-                    </span>
+      {canManage && isActive ? (
+        <section className="panel mb-6 p-5">
+          <p className="eyebrow mb-3">Add a phone model</p>
+          <Form {...form}>
+            <form
+              onSubmit={form.handleSubmit(onSubmit)}
+              className="grid gap-4 sm:grid-cols-[1fr_180px_auto] sm:items-start"
+              noValidate
+            >
+              <FormField
+                control={form.control}
+                name="modelName"
+                render={({ field }) => (
+                  <FormItem>
+                    <FormLabel className="eyebrow">Model name</FormLabel>
                     <FormControl>
                       <Input
-                        inputMode="decimal"
+                        placeholder="iPhone 14 Pro Max 128g Red"
+                        maxLength={100}
                         autoComplete="off"
-                        placeholder="749"
-                        className="input-mono h-12 rounded-2xl border-border bg-card pl-8 pr-3"
+                        className="h-12 rounded-2xl border-border bg-card px-4"
                         {...field}
                       />
                     </FormControl>
-                  </div>
-                  <FormMessage className="field-error" />
-                </FormItem>
-              )}
-            />
+                    <div className="flex items-start justify-between gap-2">
+                      <FormMessage className="field-error" />
+                      <span className="ml-auto mt-1.5 font-mono text-[11px] text-muted-foreground">
+                        {modelNameValue.length}/100
+                      </span>
+                    </div>
+                  </FormItem>
+                )}
+              />
 
-            <Button
-              type="submit"
-              disabled={!form.formState.isValid || addModel.isPending}
-              className="h-12 rounded-2xl px-5 sm:mt-[22px]"
-            >
-              {addModel.isPending ? (
-                <Loader2 className="h-4 w-4 animate-spin" />
-              ) : (
-                <>
-                  <Plus className="mr-1.5 h-4 w-4" />
-                  Add model
-                </>
-              )}
-            </Button>
-          </form>
-        </Form>
-      </section>
+              <FormField
+                control={form.control}
+                name="unitPrice"
+                render={({ field }) => (
+                  <FormItem>
+                    <FormLabel className="eyebrow">Unit price</FormLabel>
+                    <div className="relative">
+                      <span className="pointer-events-none absolute left-3.5 top-1/2 -translate-y-1/2 font-mono text-sm text-muted-foreground">
+                        $
+                      </span>
+                      <FormControl>
+                        <Input
+                          inputMode="decimal"
+                          autoComplete="off"
+                          placeholder="749"
+                          className="input-mono h-12 rounded-2xl border-border bg-card pl-8 pr-3"
+                          {...field}
+                        />
+                      </FormControl>
+                    </div>
+                    <FormMessage className="field-error" />
+                  </FormItem>
+                )}
+              />
+
+              <Button
+                type="submit"
+                disabled={!form.formState.isValid || addModel.isPending}
+                className="h-12 rounded-2xl px-5 sm:mt-[22px]"
+              >
+                {addModel.isPending ? (
+                  <Loader2 className="h-4 w-4 animate-spin" />
+                ) : (
+                  <>
+                    <Plus className="mr-1.5 h-4 w-4" />
+                    Add model
+                  </>
+                )}
+              </Button>
+            </form>
+          </Form>
+        </section>
+      ) : null}
 
       {shipment.models.length === 0 ? (
         <EmptyState
           icon={Plus}
           title="No models on this shipment yet"
-          description="Add the first phone model above — its name and unit price — then start scanning IMEIs."
+          description={
+            canManage && isActive
+              ? "Add the first phone model above — its name and unit price — then start scanning IMEIs."
+              : "Phone models will appear here once an admin or manager adds them to this shipment."
+          }
         />
       ) : (
         <div className="space-y-4">
@@ -212,10 +310,30 @@ export default function ShipmentDetail() {
             {shipment.models.length} {plural(shipment.models.length, "model")} on this shipment
           </p>
           {shipment.models.map((model) => (
-            <ModelCard key={model.id} model={model} />
+            <ModelCard
+              key={model.id}
+              model={model}
+              canManage={canManage}
+              canIntake={isActive}
+            />
           ))}
         </div>
       )}
+
+      <ConfirmDialog
+        open={confirmOpen}
+        onOpenChange={setConfirmOpen}
+        title={isActive ? "Complete this shipment?" : "Re-activate this shipment?"}
+        description={
+          isActive
+            ? "Completed shipments are hidden from employees and closed for IMEI intake. You can re-activate it later if there is a problem."
+            : "Re-activating makes this shipment visible to employees again and reopens intake for more IMEIs."
+        }
+        confirmLabel={isActive ? "Yes, complete shipment" : "Yes, re-activate"}
+        onConfirm={() => void handleStatusChange()}
+        pending={updateStatus.isPending}
+        destructive={false}
+      />
     </div>
   );
 }

@@ -27,7 +27,16 @@ auditLogsRouter.get(
     const list = parseListQuery(req);
     const action = firstString(req.query.action).trim();
     const entityType = firstString(req.query.entityType).trim();
+    const username = firstString(req.query.username).trim();
     const userId = positiveIntParam(req.query.userId);
+    const shipmentId = positiveIntParam(req.query.shipmentId);
+
+    const shipmentFilter = shipmentId
+      ? sql`(
+          (${auditLogs.entityType} = 'shipment' AND ${auditLogs.entityId} = ${String(shipmentId)})
+          OR CASE WHEN json_valid(${auditLogs.details}) THEN CAST(json_extract(${auditLogs.details}, '$.shipmentId') AS INTEGER) END = ${shipmentId}
+        )`
+      : undefined;
 
     const filters = combine([
       textMatch(list.q, [
@@ -37,9 +46,11 @@ auditLogsRouter.get(
         auditLogs.details,
         users.username,
       ]),
+      username ? textMatch(username, [users.username]) : undefined,
       action ? eq(auditLogs.action, action) : undefined,
       entityType ? eq(auditLogs.entityType, entityType) : undefined,
       userId ? eq(auditLogs.userId, userId) : undefined,
+      shipmentFilter,
       dateRangeFilter(auditLogs.createdAt, list),
     ]);
 

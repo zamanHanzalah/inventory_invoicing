@@ -9,14 +9,24 @@ import {
 } from "../../db/schema";
 import {
   MESSAGES,
+  SHIPMENT_STATUSES,
   shipmentFormSchema,
+  shipmentStatusUpdateSchema,
+  type ShipmentStatus,
 } from "../../../src/lib/validation";
-import { badRequest, notFound, parseBody, parseId } from "../errors";
-import { logAudit } from "../audit";
+import {
+  badRequest,
+  forbidden,
+  notFound,
+  parseBody,
+  parseId,
+} from "../errors";
+import { logAudit, logPermissionDenied } from "../audit";
 import { currentUser, requireAuth, requireManager } from "../middleware/auth";
 import {
   combine,
   dateRangeFilter,
+  firstString,
   offsetOf,
   paged,
   parseListQuery,
@@ -27,8 +37,12 @@ import {
 
 export const shipmentsRouter = Router();
 
-// Shipments are admin/manager only.
-shipmentsRouter.use("/shipments", requireAuth, requireManager);
+// Every signed-in role can read shipments (employees see active ones only).
+shipmentsRouter.use("/shipments", requireAuth);
+
+function isManagerRole(role: string): boolean {
+  return role === "admin" || role === "manager";
+}
 
 const shipmentListSelect = {
   id: shipments.id,
@@ -36,6 +50,7 @@ const shipmentListSelect = {
   supplierId: shipments.supplierId,
   supplierName: suppliers.name,
   notes: shipments.notes,
+  status: shipments.status,
   modelCount: sql<number>`(select count(*) from phone_models pm where pm.shipment_id = ${shipments.id})`,
   totalUnits: sql<number>`(select count(*) from inventory_items ii inner join phone_models pm on pm.id = ii.phone_model_id where pm.shipment_id = ${shipments.id})`,
   inStock: sql<number>`(select count(*) from inventory_items ii inner join phone_models pm on pm.id = ii.phone_model_id where pm.shipment_id = ${shipments.id} and ii.status = 'in_stock')`,
@@ -53,13 +68,26 @@ function mapShipmentRow<T extends Record<string, unknown>>(row: T) {
 }
 
 shipmentsRouter.get("/shipments", (req, res) => {
+  const actor = currentUser(req);
+  const isManager = isManagerRole(actor.role);
   const list = parseListQuery(req);
   const supplierId = positiveIntParam(req.query.supplierId);
+  const statusRaw = firstString(req.query.status).trim() as ShipmentStatus;
+  const requestedStatus =
+    (SHIPMENT_STATUSES as readonly string[]).includes(statusRaw) && statusRaw
+      ? statusRaw
+      : undefined;
 
   const filters = combine([
     textMatch(list.q, [suppliers.name, shipments.notes, shipments.shipmentDate]),
     supplierId ? eq(shipments.supplierId, supplierId) : undefined,
     dateRangeFilter(shipments.shipmentDate, list),
+    // Employees can only ever see active shipments, whatever they ask for.
+    isManager
+      ? requestedStatus
+        ? eq(shipments.status, requestedStatus)
+        : undefined
+      : eq(shipments.status, "active"),
   ]);
 
   const sort = resolveSort(
@@ -67,6 +95,7 @@ shipmentsRouter.get("/shipments", (req, res) => {
       shipmentDate: shipments.shipmentDate,
       supplier: suppliers.name,
       id: shipments.id,
+      status: shipments.status,
     },
     req,
     "shipmentDate",
@@ -102,7 +131,7 @@ shipmentsRouter.get("/shipments", (req, res) => {
   );
 });
 
-shipmentsRouter.post("/shipments", (req, res) => {
+shipmentsRouter.post("/shipments", requireManager, (req, res) => {
   const actor = currentUser(req);
   const input = parseBody(shipmentFormSchema, req.body);
   const notes = input.notes && input.notes.length > 0 ? input.notes : null;
@@ -122,6 +151,7 @@ shipmentsRouter.post("/shipments", (req, res) => {
       shipmentDate: input.shipmentDate,
       supplierId: supplier.id,
       notes,
+      status: "active",
     })
     .returning()
     .get();
@@ -132,9 +162,11 @@ shipmentsRouter.post("/shipments", (req, res) => {
     entityType: "shipment",
     entityId: created.id,
     details: {
+      shipmentId: created.id,
       shipmentDate: created.shipmentDate,
       supplierId: supplier.id,
       supplierName: supplier.name,
+      status: created.status,
     },
   });
 
@@ -149,6 +181,8 @@ shipmentsRouter.post("/shipments", (req, res) => {
 });
 
 shipmentsRouter.get("/shipments/:id", (req, res) => {
+  const actor = currentUser(req);
+  const isManager = isManagerRole(actor.role);
   const id = parseId(req.params.id, "shipment id");
 
   const shipment = db
@@ -161,12 +195,22 @@ shipmentsRouter.get("/shipments/:id", (req, res) => {
       supplierPhone: suppliers.phone,
       supplierEmail: suppliers.email,
       notes: shipments.notes,
+      status: shipments.status,
     })
     .from(shipments)
     .innerJoin(suppliers, eq(suppliers.id, shipments.supplierId))
     .where(eq(shipments.id, id))
     .get();
   if (!shipment) throw notFound(MESSAGES.shipmentNotFound, "SHIPMENT_NOT_FOUND");
+
+  if (!isManager && shipment.status !== "active") {
+    logPermissionDenied(req, {
+      entityType: "shipment",
+      entityId: id,
+      details: { reason: "shipment_not_active", shipmentStatus: shipment.status },
+    });
+    throw forbidden(MESSAGES.shipmentCompletedForbidden);
+  }
 
   const models = db
     .select({
@@ -203,6 +247,10 @@ shipmentsRouter.get("/shipments/:id", (req, res) => {
 
   res.json({
     ...shipment,
+    // Supplier contact details are manager-only; employees only need the name.
+    supplierContactPerson: isManager ? shipment.supplierContactPerson : null,
+    supplierPhone: isManager ? shipment.supplierPhone : null,
+    supplierEmail: isManager ? shipment.supplierEmail : null,
     models: models.map((model) => ({
       ...model,
       total: Number(model.total),
@@ -211,4 +259,53 @@ shipmentsRouter.get("/shipments/:id", (req, res) => {
       imeis: items.filter((item) => item.phoneModelId === model.id),
     })),
   });
+});
+
+shipmentsRouter.patch("/shipments/:id/status", requireManager, (req, res) => {
+  const actor = currentUser(req);
+  const id = parseId(req.params.id, "shipment id");
+  const input = parseBody(shipmentStatusUpdateSchema, req.body);
+
+  const current = db
+    .select({
+      id: shipments.id,
+      shipmentDate: shipments.shipmentDate,
+      supplierId: shipments.supplierId,
+      supplierName: suppliers.name,
+      status: shipments.status,
+    })
+    .from(shipments)
+    .innerJoin(suppliers, eq(suppliers.id, shipments.supplierId))
+    .where(eq(shipments.id, id))
+    .get();
+  if (!current) throw notFound(MESSAGES.shipmentNotFound, "SHIPMENT_NOT_FOUND");
+
+  if (current.status === input.status) {
+    res.json(current);
+    return;
+  }
+
+  db.update(shipments)
+    .set({ status: input.status })
+    .where(eq(shipments.id, id))
+    .run();
+
+  logAudit({
+    userId: actor.id,
+    action:
+      input.status === "completed"
+        ? "shipment.complete"
+        : "shipment.reactivate",
+    entityType: "shipment",
+    entityId: id,
+    details: {
+      shipmentId: id,
+      from: current.status,
+      to: input.status,
+      supplierId: current.supplierId,
+      supplierName: current.supplierName,
+    },
+  });
+
+  res.json({ ...current, status: input.status });
 });

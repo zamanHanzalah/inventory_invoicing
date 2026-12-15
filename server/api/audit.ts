@@ -45,3 +45,33 @@ export function logAuditForRequest(
   const user = (req as Request & { user?: AuthedUser }).user;
   logAudit({ ...input, userId: user?.id ?? null });
 }
+
+/**
+ * Records an unauthorized access attempt (403). Used by role guards and by
+ * route-level checks such as an employee requesting a completed shipment.
+ */
+export function logPermissionDenied(
+  req: Request,
+  options: {
+    entityType?: string;
+    entityId?: string | number | null;
+    details?: Record<string, unknown>;
+  } = {},
+): void {
+  const user = (req as Request & { user?: AuthedUser }).user;
+  logAudit({
+    userId: user?.id ?? null,
+    action: "permission_denied",
+    entityType: options.entityType ?? "endpoint",
+    entityId:
+      options.entityId === undefined
+        ? `${req.method} ${req.originalUrl}`
+        : options.entityId,
+    details: {
+      method: req.method,
+      path: req.originalUrl,
+      role: user?.role ?? null,
+      ...(options.details ?? {}),
+    },
+  });
+}

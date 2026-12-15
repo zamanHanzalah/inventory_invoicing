@@ -44,7 +44,7 @@ function sortParams(sort: OrderSort): {
   }
 }
 
-export default function Orders() {
+export default function Orders({ packingQueue = false }: { packingQueue?: boolean }) {
   const [search, setSearch] = useState("");
   const q = useDebouncedValue(search, 250);
   const [status, setStatus] = useState("");
@@ -58,9 +58,10 @@ export default function Orders() {
   }, [q, status, dateFrom, dateTo, sort]);
 
   const { sortBy, sortDir } = sortParams(sort);
+  const effectiveStatus = packingQueue ? "open" : status;
   const { data, isLoading, isError, isFetching } = useOrders({
     q,
-    status,
+    status: effectiveStatus,
     dateFrom,
     dateTo,
     page,
@@ -69,7 +70,7 @@ export default function Orders() {
   });
 
   const hasFilters = Boolean(
-    search || status || dateFrom || dateTo || sort !== "date-desc",
+    search || (!packingQueue && status) || dateFrom || dateTo || sort !== "date-desc",
   );
   const orders = data?.items ?? [];
 
@@ -84,10 +85,14 @@ export default function Orders() {
   return (
     <div>
       <PageHeader
-        eyebrow="Phase 2 & 3 · Pack and invoice"
-        title="Orders"
-        description="Scan IMEIs into an order, mark it packed, then generate a two-part invoice with the full IMEI manifest."
-        actions={<NewOrderSheet />}
+        eyebrow={packingQueue ? "Sales · Pack orders" : "Phase 2 & 3 · Pack and invoice"}
+        title={packingQueue ? "Packing" : "Orders"}
+        description={
+          packingQueue
+            ? "Open orders waiting to be packed or invoiced. Scan IMEIs, mark an order packed, then generate its invoice."
+            : "Scan IMEIs into an order, mark it packed, then generate a two-part invoice with the full IMEI manifest."
+        }
+        actions={packingQueue ? undefined : <NewOrderSheet />}
       />
 
       <FilterBar hasFilters={hasFilters} onClear={clearFilters}>
@@ -98,19 +103,21 @@ export default function Orders() {
           ariaLabel="Search orders"
           className="min-w-[240px] flex-1"
         />
-        <FilterField label="Status" className="lg:w-44">
-          <select
-            value={status}
-            onChange={(event) => setStatus(event.target.value)}
-            aria-label="Filter by order status"
-            className={filterControlClass}
-          >
-            <option value="">All statuses</option>
-            <option value="draft">Draft</option>
-            <option value="packed">Packed</option>
-            <option value="invoiced">Invoiced</option>
-          </select>
-        </FilterField>
+        {!packingQueue ? (
+          <FilterField label="Status" className="lg:w-44">
+            <select
+              value={status}
+              onChange={(event) => setStatus(event.target.value)}
+              aria-label="Filter by order status"
+              className={filterControlClass}
+            >
+              <option value="">All statuses</option>
+              <option value="draft">Draft</option>
+              <option value="packed">Packed</option>
+              <option value="invoiced">Invoiced</option>
+            </select>
+          </FilterField>
+        ) : null}
         <FilterField label="From" className="lg:w-40">
           <input
             type="date"
@@ -160,13 +167,21 @@ export default function Orders() {
       ) : orders.length === 0 ? (
         <EmptyState
           icon={ClipboardList}
-          title={hasFilters ? "No orders match those filters" : "No orders yet"}
+          title={
+            hasFilters
+              ? "No orders match those filters"
+              : packingQueue
+                ? "Nothing to pack right now"
+                : "No orders yet"
+          }
           description={
             hasFilters
               ? "Try a different search term, status or date range."
-              : "Create an order for a customer, then scan the IMEIs of the units you're sending out."
+              : packingQueue
+                ? "Every order has been invoiced. New open orders will appear here."
+                : "Create an order for a customer, then scan the IMEIs of the units you're sending out."
           }
-          action={!hasFilters ? <NewOrderSheet /> : undefined}
+          action={!hasFilters && !packingQueue ? <NewOrderSheet /> : undefined}
         />
       ) : (
         <>

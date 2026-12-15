@@ -32,30 +32,37 @@ export default function Index() {
     sortBy: "createdAt",
     sortDir: "desc",
   });
-  const { data: shipments, isLoading: shipmentsLoading } = useShipments(
-    { page: 1, pageSize: 4, sortBy: "shipmentDate", sortDir: "desc" },
-    canManage,
-  );
+  const { data: shipments, isLoading: shipmentsLoading } = useShipments({
+    page: 1,
+    pageSize: 4,
+    sortBy: "shipmentDate",
+    sortDir: "desc",
+    status: canManage ? undefined : "active",
+  });
 
   const recentOrders = orders?.items ?? [];
   const recentShipments = shipments?.items ?? [];
   const openOrders = stats ? stats.orders.draft + stats.orders.packed : 0;
 
+  const receiveMeta = canManage
+    ? stats
+      ? `${stats.shipments ?? 0} ${plural(stats.shipments ?? 0, "shipment")}`
+      : "—"
+    : shipments
+      ? `${shipments.total} active ${plural(shipments.total, "shipment")}`
+      : "—";
+
   const steps = [
-    ...(canManage
-      ? [
-          {
-            number: "01",
-            title: "Receive",
-            description: "Log a shipment, add phone models, scan every IMEI.",
-            meta: stats
-              ? `${stats.shipments ?? 0} ${plural(stats.shipments ?? 0, "shipment")}`
-              : "—",
-            to: "/shipments",
-            icon: Truck,
-          },
-        ]
-      : []),
+    {
+      number: "01",
+      title: "Receive",
+      description: canManage
+        ? "Log a shipment, add phone models, scan every IMEI."
+        : "Scan IMEIs into active shipments as stock arrives.",
+      meta: receiveMeta,
+      to: "/shipments",
+      icon: Truck,
+    },
     {
       number: "02",
       title: "Pack",
@@ -84,7 +91,7 @@ export default function Index() {
         description={
           canManage
             ? "Three steps from pallet to invoice: receive the shipment, pack the order by IMEI, then invoice it. Everything is stored locally in SQLite."
-            : "Your packing workspace: scan IMEIs into customer orders, mark them packed and generate invoices."
+            : "Your workspace: scan IMEIs into active shipments, pack customer orders by IMEI and generate invoices."
         }
       />
 
@@ -168,11 +175,7 @@ export default function Index() {
       </section>
 
       {/* Recents */}
-      <div
-        className={
-          canManage ? "mt-8 grid gap-6 md:grid-cols-2" : "mt-8 max-w-2xl"
-        }
-      >
+      <div className="mt-8 grid gap-6 md:grid-cols-2">
         <section>
           <div className="mb-3 flex items-center justify-between">
             <p className="eyebrow">Recent orders</p>
@@ -228,58 +231,61 @@ export default function Index() {
           )}
         </section>
 
-        {canManage ? (
-          <section>
-            <div className="mb-3 flex items-center justify-between">
-              <p className="eyebrow">Recent shipments</p>
-              <Link
-                to="/shipments"
-                className="text-[14px] font-medium text-primary underline-offset-4 hover:underline"
-              >
-                All shipments
-              </Link>
-            </div>
+        <section>
+          <div className="mb-3 flex items-center justify-between">
+            <p className="eyebrow">Recent shipments</p>
+            <Link
+              to="/shipments"
+              className="text-[14px] font-medium text-primary underline-offset-4 hover:underline"
+            >
+              All shipments
+            </Link>
+          </div>
 
-            {shipmentsLoading ? (
-              <div className="space-y-2.5">
-                {[0, 1, 2].map((index) => (
-                  <Skeleton key={index} className="h-[74px] rounded-2xl" />
-                ))}
-              </div>
-            ) : recentShipments.length === 0 ? (
-              <p className="rounded-2xl border border-dashed border-border bg-card/60 px-4 py-6 text-[15px] text-muted-foreground">
-                No shipments yet — log your first delivery from the Shipments tab.
-              </p>
-            ) : (
-              <ul className="space-y-2.5">
-                {recentShipments.map((shipment) => (
-                  <li key={shipment.id}>
-                    <Link
-                      to={`/shipments/${shipment.id}`}
-                      className="flex items-center justify-between gap-3 rounded-2xl border border-border/80 bg-card px-4 py-3 transition-all hover:border-primary/30 hover:shadow-[0_18px_36px_-30px_hsl(173_45%_20%)]"
-                    >
-                      <div className="min-w-0">
-                        <p className="truncate font-display text-[16px] font-semibold tracking-tight">
-                          {shipment.supplierName}
-                        </p>
-                        <p className="mt-0.5 truncate font-mono text-[11px] uppercase tracking-[0.1em] text-muted-foreground">
-                          {shipmentLabel(shipment.id)} ·{" "}
-                          {formatDateOnly(shipment.shipmentDate)}
-                        </p>
-                      </div>
-                      <div className="shrink-0 text-right">
+          {shipmentsLoading ? (
+            <div className="space-y-2.5">
+              {[0, 1, 2].map((index) => (
+                <Skeleton key={index} className="h-[74px] rounded-2xl" />
+              ))}
+            </div>
+          ) : recentShipments.length === 0 ? (
+            <p className="rounded-2xl border border-dashed border-border bg-card/60 px-4 py-6 text-[15px] text-muted-foreground">
+              {canManage
+                ? "No shipments yet — log your first delivery from the Shipments tab."
+                : "No active shipments right now."}
+            </p>
+          ) : (
+            <ul className="space-y-2.5">
+              {recentShipments.map((shipment) => (
+                <li key={shipment.id}>
+                  <Link
+                    to={`/shipments/${shipment.id}`}
+                    className="flex items-center justify-between gap-3 rounded-2xl border border-border/80 bg-card px-4 py-3 transition-all hover:border-primary/30 hover:shadow-[0_18px_36px_-30px_hsl(173_45%_20%)]"
+                  >
+                    <div className="min-w-0">
+                      <p className="truncate font-display text-[16px] font-semibold tracking-tight">
+                        {shipment.supplierName}
+                      </p>
+                      <p className="mt-0.5 truncate font-mono text-[11px] uppercase tracking-[0.1em] text-muted-foreground">
+                        {shipmentLabel(shipment.id)} ·{" "}
+                        {formatDateOnly(shipment.shipmentDate)}
+                      </p>
+                    </div>
+                    <div className="flex shrink-0 items-center gap-3">
+                      <StatusChip status={shipment.status} />
+                      <div className="text-right">
                         <p className="font-mono text-lg font-semibold leading-none tabular-nums">
                           {shipment.totalUnits}
                         </p>
                         <p className="eyebrow mt-1">Units</p>
                       </div>
-                    </Link>
-                  </li>
-                ))}
-              </ul>
-            )}
-          </section>
-        ) : null}
+                    </div>
+                  </Link>
+                </li>
+              ))}
+            </ul>
+          )}
+        </section>
       </div>
     </div>
   );

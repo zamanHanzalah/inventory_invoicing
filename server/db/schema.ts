@@ -96,12 +96,18 @@ export const shipments = sqliteTable(
       .notNull()
       .references(() => suppliers.id, { onDelete: "restrict", onUpdate: "cascade" }),
     notes: text("notes"),
+    status: text("status").notNull().default("active"),
   },
   (table) => [
     index("shipments_supplier_idx").on(table.supplierId),
+    index("shipments_status_idx").on(table.status),
     check(
       "shipments_date_format",
       sql`shipment_date GLOB '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]'`,
+    ),
+    check(
+      "shipments_status_valid",
+      sql`status IN ('active','completed')`,
     ),
   ],
 );

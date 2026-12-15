@@ -3,6 +3,7 @@ import { Link } from "react-router-dom";
 import { Boxes, ChevronRight, Truck } from "lucide-react";
 import { PageHeader } from "@/components/PageHeader";
 import { NewShipmentSheet } from "@/components/shipments/NewShipmentSheet";
+import { StatusChip } from "@/components/StatusChip";
 import { EmptyState } from "@/components/EmptyState";
 import {
   FilterBar,
@@ -12,12 +13,14 @@ import {
 } from "@/components/FilterBar";
 import { Pagination } from "@/components/Pagination";
 import { Skeleton } from "@/components/ui/skeleton";
+import { useAuth } from "@/lib/auth";
 import { useShipments } from "@/lib/queries";
 import { useDebouncedValue } from "@/hooks/useDebouncedValue";
 import { formatDateOnly, plural, shipmentLabel } from "@/lib/format";
 import { cn } from "@/lib/utils";
 
 type ShipmentSort = "date-desc" | "date-asc" | "supplier-asc" | "supplier-desc";
+type ShipmentTab = "active" | "completed";
 
 const SORT_OPTIONS: Array<{ value: ShipmentSort; label: string }> = [
   { value: "date-desc", label: "Newest first" },
@@ -43,22 +46,25 @@ function sortParams(sort: ShipmentSort): {
 }
 
 export default function Shipments() {
+  const { canManage } = useAuth();
   const [search, setSearch] = useState("");
   const q = useDebouncedValue(search, 250);
   const [dateFrom, setDateFrom] = useState("");
   const [dateTo, setDateTo] = useState("");
   const [sort, setSort] = useState<ShipmentSort>("date-desc");
+  const [statusTab, setStatusTab] = useState<ShipmentTab>("active");
   const [page, setPage] = useState(1);
 
   useEffect(() => {
     setPage(1);
-  }, [q, dateFrom, dateTo, sort]);
+  }, [q, dateFrom, dateTo, sort, statusTab]);
 
   const { sortBy, sortDir } = sortParams(sort);
   const { data, isLoading, isError, isFetching } = useShipments({
     q,
     dateFrom,
     dateTo,
+    status: canManage ? statusTab : "active",
     page,
     sortBy,
     sortDir,
@@ -77,11 +83,50 @@ export default function Shipments() {
   return (
     <div>
       <PageHeader
-        eyebrow="Phase 1 · Receive stock"
+        eyebrow={canManage ? "Phase 1 · Receive stock" : "Stock intake"}
         title="Shipments"
-        description="Every delivery from a supplier. Open a shipment to add phone models and scan IMEIs into inventory."
-        actions={<NewShipmentSheet />}
+        description={
+          canManage
+            ? "Every delivery from a supplier. Open a shipment to add phone models and scan IMEIs into inventory, then mark it completed when every unit is scanned."
+            : "Active shipments open for IMEI intake. Open a shipment, pick a phone model and scan each unit's IMEI."
+        }
+        actions={canManage ? <NewShipmentSheet /> : undefined}
       />
+
+      {canManage ? (
+        <div
+          role="group"
+          aria-label="Shipment status"
+          className="mb-4 inline-flex rounded-2xl border border-border/80 bg-card p-1"
+        >
+          {(
+            [
+              { value: "active", label: "Active" },
+              { value: "completed", label: "Completed" },
+            ] as const
+          ).map((tab) => (
+            <button
+              key={tab.value}
+              type="button"
+              aria-pressed={statusTab === tab.value}
+              onClick={() => setStatusTab(tab.value)}
+              className={cn(
+                "h-10 rounded-xl px-4 text-[14px] font-medium transition-colors",
+                statusTab === tab.value
+                  ? "bg-primary text-primary-foreground shadow-sm"
+                  : "text-muted-foreground hover:bg-secondary hover:text-foreground",
+              )}
+            >
+              {tab.label}
+            </button>
+          ))}
+        </div>
+      ) : (
+        <p className="mb-4 text-[14px] text-muted-foreground">
+          Showing active shipments only — completed shipments are closed for IMEI
+          intake.
+        </p>
+      )}
 
       <FilterBar hasFilters={hasFilters} onClear={clearFilters}>
         <FilterSearch
@@ -141,14 +186,22 @@ export default function Shipments() {
         <EmptyState
           icon={Truck}
           title={
-            hasFilters ? "No shipments match those filters" : "No shipments yet"
+            hasFilters
+              ? "No shipments match those filters"
+              : statusTab === "completed" && canManage
+                ? "No completed shipments yet"
+                : "No shipments yet"
           }
           description={
             hasFilters
               ? "Try a different search term, date range or clear the filters."
-              : "Create your first shipment to start building the phone catalogue and scanning IMEIs."
+              : canManage
+                ? statusTab === "completed"
+                  ? "Shipments you mark as completed will appear here."
+                  : "Create your first shipment to start building the phone catalogue and scanning IMEIs."
+                : "No active shipments right now — check back once an admin or manager opens a delivery."
           }
-          action={!hasFilters ? <NewShipmentSheet /> : undefined}
+          action={!hasFilters && canManage ? <NewShipmentSheet /> : undefined}
         />
       ) : (
         <>
@@ -169,9 +222,12 @@ export default function Shipments() {
                   </span>
 
                   <div className="min-w-0 flex-1">
-                    <p className="eyebrow">
-                      {shipmentLabel(shipment.id)} · {formatDateOnly(shipment.shipmentDate)}
-                    </p>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <p className="eyebrow">
+                        {shipmentLabel(shipment.id)} · {formatDateOnly(shipment.shipmentDate)}
+                      </p>
+                      <StatusChip status={shipment.status} />
+                    </div>
                     <h2 className="mt-1 truncate font-display text-lg font-semibold tracking-tight">
                       {shipment.supplierName}
                     </h2>

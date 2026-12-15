@@ -9,7 +9,7 @@ import {
   verifySessionToken,
 } from "../../auth/session";
 import { AppError } from "../errors";
-import { logAudit, type AuthedUser } from "../audit";
+import { logPermissionDenied, type AuthedUser } from "../audit";
 
 export type AuthedRequest = Request & { user?: AuthedUser };
 
@@ -70,17 +70,8 @@ export function requireRole(...roles: Array<AuthedUser["role"]>) {
       return;
     }
     if (!roles.includes(user.role)) {
-      logAudit({
-        userId: user.id,
-        action: "permission_denied",
-        entityType: "endpoint",
-        entityId: `${req.method} ${req.originalUrl}`,
-        details: {
-          method: req.method,
-          path: req.originalUrl,
-          role: user.role,
-          requiredRoles: roles,
-        },
+      logPermissionDenied(req, {
+        details: { requiredRoles: roles },
       });
       next(
         new AppError(

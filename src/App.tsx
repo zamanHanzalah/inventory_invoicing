@@ -57,22 +57,8 @@ const App = () => (
               }
             >
               <Route path="/" element={<Index />} />
-              <Route
-                path="/shipments"
-                element={
-                  <RequireRole roles={MANAGER_ROLES}>
-                    <Shipments />
-                  </RequireRole>
-                }
-              />
-              <Route
-                path="/shipments/:id"
-                element={
-                  <RequireRole roles={MANAGER_ROLES}>
-                    <ShipmentDetail />
-                  </RequireRole>
-                }
-              />
+              <Route path="/shipments" element={<Shipments />} />
+              <Route path="/shipments/:id" element={<ShipmentDetail />} />
               <Route
                 path="/models"
                 element={
@@ -82,15 +68,9 @@ const App = () => (
                 }
               />
               <Route path="/orders" element={<Orders />} />
+              <Route path="/packing" element={<Orders packingQueue />} />
               <Route path="/orders/:id" element={<OrderPacking />} />
-              <Route
-                path="/invoices"
-                element={
-                  <RequireRole roles={MANAGER_ROLES}>
-                    <Invoices />
-                  </RequireRole>
-                }
-              />
+              <Route path="/invoices" element={<Invoices />} />
               <Route path="/inventory" element={<Inventory />} />
               <Route
                 path="/customers"

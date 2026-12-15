@@ -1,0 +1,199 @@
+import { plural } from "./format";
+
+export type AuditDetails = Record<string, unknown>;
+
+export function parseAuditDetails(details: string | null): AuditDetails | null {
+  if (!details) return null;
+  try {
+    const parsed: unknown = JSON.parse(details);
+    if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+      return parsed as AuditDetails;
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+function stringValue(value: unknown): string | null {
+  if (typeof value === "string" && value.trim()) return value;
+  if (typeof value === "number" && Number.isFinite(value)) return String(value);
+  return null;
+}
+
+export function auditImeis(details: AuditDetails | null): string[] {
+  if (!details || !Array.isArray(details.imeis)) return [];
+  return details.imeis
+    .map((value) => stringValue(value))
+    .filter((value): value is string => Boolean(value));
+}
+
+export function auditImeiCount(
+  details: AuditDetails | null,
+  imeis: string[],
+): number {
+  const raw = details?.count ?? details?.added;
+  if (typeof raw === "number" && Number.isFinite(raw)) return raw;
+  return imeis.length;
+}
+
+/** Short, readable one-line description of an audit entry. */
+export function summarizeAudit(
+  action: string,
+  details: AuditDetails | null,
+  fallback: string | null,
+): string {
+  if (!details) return fallback ?? "No additional details.";
+
+  const imeis = auditImeis(details);
+  if (imeis.length > 0 || action === "inventory.intake") {
+    const count = auditImeiCount(details, imeis);
+    return `Added ${count} ${plural(count, "IMEI")}`;
+  }
+
+  switch (action) {
+    case "shipment.complete":
+      return "Shipment marked completed";
+    case "shipment.reactivate":
+      return "Shipment re-activated";
+    case "shipment.create": {
+      const status = stringValue(details.status);
+      return status ? `Shipment created (${status})` : "Shipment created";
+    }
+    case "model.create": {
+      const name = stringValue(details.modelName);
+      return name ? `Added phone model ${name}` : "Added phone model";
+    }
+    case "model.delete": {
+      const name = stringValue(details.modelName);
+      return name ? `Removed phone model ${name}` : "Removed phone model";
+    }
+    case "order.pack": {
+      const orderNumber = stringValue(details.orderNumber);
+      return orderNumber ? `Order ${orderNumber} marked packed` : "Order marked packed";
+    }
+    case "order.invoice": {
+      const invoiceNumber = stringValue(details.invoiceNumber);
+      const orderNumber = stringValue(details.orderNumber);
+      return invoiceNumber
+        ? `Invoice ${invoiceNumber} generated${orderNumber ? ` for ${orderNumber}` : ""}`
+        : "Invoice generated";
+    }
+    case "order.scan_batch": {
+      const added = details.added;
+      const count = typeof added === "number" ? added : Number(added ?? 0);
+      return `Scanned ${count} ${plural(count, "IMEI")} into order`;
+    }
+    case "inventory.status_change": {
+      const imei = stringValue(details.imei);
+      const from = stringValue(details.from);
+      const to = stringValue(details.to);
+      if (imei && from && to) return `${imei}: ${from} → ${to}`;
+      return imei ? `IMEI ${imei} status changed` : "IMEI status changed";
+    }
+    case "inventory.intake_rejected": {
+      const message = stringValue(details.message);
+      return message ? `IMEI rejected: ${message}` : "IMEI intake rejected";
+    }
+    case "permission_denied": {
+      const method = stringValue(details.method);
+      const path = stringValue(details.path);
+      if (method && path) return `Unauthorized ${method} ${path}`;
+      return "Unauthorized access attempt";
+    }
+    case "login":
+      return "Signed in";
+    case "login_failed":
+      return "Failed sign-in attempt";
+    case "login_rate_limited":
+      return "Sign-in rate limited";
+    case "logout":
+      return "Signed out";
+    case "user.create": {
+      const username = stringValue(details.username);
+      const role = stringValue(details.role);
+      return username
+        ? `Created user ${username}${role ? ` (${role})` : ""}`
+        : "User created";
+    }
+    case "user.role_change": {
+      const username = stringValue(details.username);
+      const from = stringValue(details.from);
+      const to = stringValue(details.to);
+      return username && from && to
+        ? `${username}: role ${from} → ${to}`
+        : "User role changed";
+    }
+    case "user.update": {
+      const username = stringValue(details.username);
+      return username ? `Updated user ${username}` : "User updated";
+    }
+    case "user.password_reset":
+    case "user.password_change": {
+      const username = stringValue(details.username);
+      return username ? `Password changed for ${username}` : "Password changed";
+    }
+    case "customer.create":
+      return "Customer created";
+    case "customer.update":
+      return "Customer updated";
+    case "customer.delete":
+      return "Customer deleted";
+    case "supplier.create":
+      return "Supplier created";
+    case "supplier.update":
+      return "Supplier updated";
+    case "supplier.delete":
+      return "Supplier deleted";
+    default:
+      return fallback ?? "No additional details.";
+  }
+}
+
+/** Context tags shown under the summary (shipment, model, rejection count). */
+export function auditContext(
+  action: string,
+  details: AuditDetails | null,
+): string[] {
+  if (!details) return [];
+  const parts: string[] = [];
+  const shipmentId = details.shipmentId;
+  if (typeof shipmentId === "number" && Number.isFinite(shipmentId)) {
+    parts.push(`Shipment #${shipmentId}`);
+  }
+  const modelName =
+    stringValue(details.phoneModelName) ?? stringValue(details.modelName);
+  if (
+    modelName &&
+    (action === "inventory.intake" ||
+      action === "inventory.intake_rejected" ||
+      action === "model.create" ||
+      action === "model.delete")
+  ) {
+    parts.push(modelName);
+  }
+  if (action === "inventory.intake") {
+    const rejected = details.rejected;
+    const rejectedCount =
+      typeof rejected === "number" ? rejected : Number(rejected ?? 0);
+    if (rejectedCount > 0) {
+      parts.push(`${rejectedCount} rejected`);
+    }
+  }
+  if (action === "permission_denied") {
+    const role = stringValue(details.role);
+    const reason = stringValue(details.reason);
+    if (role) parts.push(`role: ${role}`);
+    if (reason) parts.push(reason.replace(/_/g, " "));
+  }
+  return parts;
+}
+
+export function formatAuditDetails(details: string | null): string {
+  if (!details) return "No additional details.";
+  try {
+    return JSON.stringify(JSON.parse(details), null, 2);
+  } catch {
+    return details;
+  }
+}
