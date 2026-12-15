@@ -42,7 +42,7 @@ export function ScannerPanel({
         <div>
           <p className="eyebrow">IMEI scanner</p>
           <h2 className="mt-1 font-display text-lg font-semibold tracking-tight">
-            Scan to pack
+            Scan IMEIs into this order
           </h2>
         </div>
         <span className="grid h-10 w-10 place-items-center rounded-2xl bg-primary/10 text-primary">
@@ -56,7 +56,7 @@ export function ScannerPanel({
           disabled={locked}
           submitLabel="Add"
           placeholder={locked ? "Order is locked" : "Scan or type 15-digit IMEI"}
-          helperText="Scan IMEIs matching the requested models. Each scan reserves that unit for this order and marks it sold. Paste several lines for bulk scanning."
+          helperText="Scan any in-stock IMEI — any phone type, any quantity. Each scan adds that unit to this order and marks it sold. Paste several lines for bulk scanning."
           onScan={async (imei) => {
             await scan.mutateAsync(imei);
           }}

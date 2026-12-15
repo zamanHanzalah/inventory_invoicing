@@ -24,25 +24,21 @@ export const MESSAGES = {
     "This order has been invoiced and is locked. No further changes can be made.",
   orderNotDraft:
     "Only draft orders can be packed. This order is already packed or invoiced.",
-  orderPlanLocked:
-    "Only draft orders can add, change or remove requested items.",
   orderEditDraft: "Only draft orders can be edited.",
-  orderNotReady:
-    "Scan every requested unit before marking this order as packed.",
-  modelNotRequested: "This phone model isn't requested on this order.",
-  modelNoStock: "No phone types have available stock. Receive stock or release scanned units first.",
-  orderItemInsufficientStock: "Only {available} unit(s) of \"{model}\" are available in stock.",
-  orderQuantityReached:
-    "All requested units of this model have already been scanned.",
-  orderItemDuplicate: "This model is already on the order.",
-  orderItemNoStock:
-    "That phone type no longer has enough stock. Pick another type or lower the quantity.",
-  orderItemHasUnits:
-    "Remove the scanned IMEIs from this model before deleting its line.",
-  orderItemQuantityBelowScanned:
-    "Quantity cannot be lower than the units already scanned.",
-  orderItemUnitsLocked:
-    "Release the scanned IMEIs from this model before changing its quantity.",
+  orderEditDraftCustomer:
+    "Only draft orders with no scanned IMEIs can change customer.",
+  orderNothingScanned:
+    "Scan at least one IMEI into this order before marking it as packed.",
+  orderPricesMissing:
+    "Set a selling price for every scanned phone type before marking this order as packed.",
+  orderPricesIncomplete:
+    "Every scanned phone type must be priced before this order can be invoiced.",
+  orderItemNoUnits:
+    "Scan at least one IMEI of this phone type into the order before pricing it.",
+  orderItemNoLine:
+    "Set a selling price for this phone type before invoicing.",
+  orderNumberOfItems:
+    "Only a draft order with no scanned IMEIs can change customer.",
   orderNumberTaken: "Order number is already in use.",
   invalidCredentials: "Invalid username or password.",
   shipmentCompleted:
@@ -322,52 +318,33 @@ export const orderCustomerUpdateInputSchema = z.object({
   customerId: customerIdSchema,
 });
 
-export const MAX_ORDER_QUANTITY = 9999;
-
-export const orderQuantitySchema = z.coerce
-  .number({ invalid_type_error: "Quantity must be a number." })
-  .int("Quantity must be a whole number.")
-  .min(1, "Quantity must be at least 1.")
-  .max(MAX_ORDER_QUANTITY, `Quantity must be ${MAX_ORDER_QUANTITY} or fewer.`);
-
-export const orderItemFormSchema = z.object({
-  phoneModelId: z
-    .string({ required_error: "Select a phone model." })
-    .trim()
-    .min(1, "Select a phone model."),
-  quantity: z
-    .string({ required_error: "Quantity is required." })
-    .trim()
-    .min(1, "Quantity is required.")
-    .refine(
-      (value) => Number.isInteger(Number(value)) && Number(value) >= 1,
-      "Quantity must be at least 1.",
-    )
-    .refine(
-      (value) => Number(value) <= MAX_ORDER_QUANTITY,
-      `Quantity must be ${MAX_ORDER_QUANTITY} or fewer.`,
-    ),
-  unitPrice: priceInputSchema,
-});
-export type OrderItemFormValues = z.infer<typeof orderItemFormSchema>;
-
-export const orderItemInputSchema = z.object({
+/**
+ * Order lines are priced from the manager's review screen: the manager sets a
+ * selling price for a phone type once its IMEIs have been scanned into the
+ * order. Quantity is never typed — it always mirrors the scanned IMEIs.
+ */
+export const orderItemPriceInputSchema = z.object({
   phoneModelId: z.coerce
     .number({ invalid_type_error: "Select a phone model." })
     .int("Select a phone model.")
     .positive("Select a phone model."),
-  quantity: orderQuantitySchema,
   unitPrice: unitPriceSchema,
 });
 
-export const orderItemUpdateInputSchema = z
-  .object({
-    quantity: orderQuantitySchema.optional(),
-    unitPrice: unitPriceSchema.optional(),
-  })
+export const orderItemUpdateInputSchema = z.object({
+  unitPrice: unitPriceSchema,
+});
+
+/** Price as typed into the per-phone price input (manager review screen). */
+export const orderPriceInputSchema = z
+  .string()
+  .trim()
+  .min(1, "Selling price is required.")
+  .refine((value) => Number.isFinite(Number(value)), "Enter a valid price.")
+  .refine((value) => Number(value) > 0, "Selling price must be greater than 0.")
   .refine(
-    (value) => value.quantity !== undefined || value.unitPrice !== undefined,
-    { message: "Enter a quantity or unit price to update." },
+    (value) => Number(value) <= MAX_UNIT_PRICE,
+    `Selling price must be ${MAX_UNIT_PRICE.toLocaleString("en-US")} or less.`,
   );
 
 export const scanImeiInputSchema = z.object({

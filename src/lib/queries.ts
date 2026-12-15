@@ -101,8 +101,9 @@ export type OrderSummary = {
   packedAt: string | null;
   status: OrderStatus;
   invoiceNumber: string | null;
-  itemCount: number;
+  phoneCount: number;
   imeiCount: number;
+  pricedCount: number;
   total: number;
 };
 
@@ -111,10 +112,19 @@ export type OrderLine = {
   phoneModelId: number;
   modelName: string;
   quantity: number;
-  assignedQuantity: number;
-  remainingQuantity: number;
   unitPrice: number;
   lineTotal: number;
+};
+
+/** Scanned IMEIs of one phone type in an order, priced once the manager sets it. */
+export type OrderScannedGroup = {
+  phoneModelId: number;
+  modelName: string;
+  scannedCount: number;
+  lineId: number | null;
+  unitPrice: number | null;
+  lineTotal: number | null;
+  imeis: string[];
 };
 
 export type PackedUnit = {
@@ -140,10 +150,14 @@ export type OrderDetail = {
   packedAt: string | null;
   status: OrderStatus;
   lines: OrderLine[];
+  scannedGroups: OrderScannedGroup[];
   units: PackedUnit[];
   totalUnits: number;
-  assignedUnits: number;
-  isFullyPacked: boolean;
+  scannedUnits: number;
+  phoneCount: number;
+  pricedCount: number;
+  missingPrices: number;
+  isReadyToPack: boolean;
   grandTotal: number;
 };
 
@@ -153,20 +167,21 @@ export type PackingOrderSummary = {
   customerName: string;
   createdAt: string;
   status: OrderStatus;
-  plannedUnits: number;
-  assignedUnits: number;
-  isFullyPacked: boolean;
+  scannedUnits: number;
+  phoneCount: number;
+  pricedCount: number;
+  missingPrices: number;
+  isReadyToPack: boolean;
 };
 
-export type PackingOrderLine = {
-  id: number;
+export type PackingScannedGroup = {
   phoneModelId: number;
   modelName: string;
-  quantity: number;
-  assignedQuantity: number;
-  remainingQuantity: number;
+  scannedCount: number;
+  lineId: number | null;
   unitPrice: number | null;
   lineTotal: number | null;
+  imeis: string[];
 };
 
 export type PackingOrderUnit = {
@@ -188,10 +203,10 @@ export type PackingOrderDetail = {
   customerEmail?: string | null;
   createdAt: string;
   status: OrderStatus;
-  plannedUnits: number;
-  assignedUnits: number;
-  isFullyPacked: boolean;
-  lines: PackingOrderLine[];
+  scannedUnits: number;
+  phoneCount: number;
+  isReadyToPack: boolean;
+  scannedGroups: PackingScannedGroup[];
   units: PackingOrderUnit[];
   grandTotal: number | null;
   invoiceNumber: string | null;
@@ -255,12 +270,6 @@ export type ModelCatalogueRow = {
   total: number;
   inStock: number;
   sold: number;
-};
-
-export type OrderItemOption = {
-  id: number;
-  modelName: string;
-  availableStock: number;
 };
 
 export type InventoryRow = {
@@ -665,20 +674,6 @@ export function useModelCatalogue() {
   return useModels({ page: 1, pageSize: 100, sortBy: "modelName", sortDir: "asc" });
 }
 
-/**
- * Stock-aware phone type options for the order item picker: only phone types
- * with available in-stock IMEIs, with the available count.
- */
-export function useOrderItemOptions(orderId: number | null = null) {
-  const params: QueryParams = { orderId: orderId ?? undefined };
-  return useQuery({
-    queryKey: ["order-item-options", params],
-    queryFn: () =>
-      apiFetch<{ items: OrderItemOption[] }>(`/orders/item-options${qs(params)}`),
-    staleTime: 0,
-  });
-}
-
 /* ------------------------------------------------------------------- orders */
 
 export function useOrders(filters: OrderFilters = {}, enabled = true) {
@@ -746,14 +741,12 @@ export function useDeleteOrder() {
   });
 }
 
-export function useAddOrderItem(orderId: number) {
+/** Set the selling price for a phone type that has scanned IMEIs in the order. */
+export function useSetOrderItemPrice(orderId: number) {
   const invalidate = useInvalidateAll();
   return useMutation({
-    mutationFn: (values: {
-      phoneModelId: number;
-      quantity: number;
-      unitPrice: number;
-    }) => post<OrderDetail>(`/orders/${orderId}/items`, values),
+    mutationFn: (values: { phoneModelId: number; unitPrice: number }) =>
+      post<OrderDetail>(`/orders/${orderId}/items`, values),
     onSuccess: invalidate,
   });
 }
@@ -761,22 +754,8 @@ export function useAddOrderItem(orderId: number) {
 export function useUpdateOrderItem(orderId: number) {
   const invalidate = useInvalidateAll();
   return useMutation({
-    mutationFn: (variables: {
-      itemId: number;
-      values: { quantity?: number; unitPrice?: number };
-    }) =>
+    mutationFn: (variables: { itemId: number; values: { unitPrice: number } }) =>
       patch<OrderDetail>(`/orders/${orderId}/items/${variables.itemId}`, variables.values),
-    onSuccess: invalidate,
-  });
-}
-
-export function useRemoveOrderItem(orderId: number) {
-  const invalidate = useInvalidateAll();
-  return useMutation({
-    mutationFn: (itemId: number) =>
-      apiFetch<OrderDetail>(`/orders/${orderId}/items/${itemId}`, {
-        method: "DELETE",
-      }),
     onSuccess: invalidate,
   });
 }

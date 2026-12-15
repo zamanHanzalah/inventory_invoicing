@@ -76,8 +76,6 @@ export default function OrderPacking() {
 
   const isDraft = order.status === "draft";
   const showPrices = canManage && order.grandTotal !== null;
-  const missingUnits = Math.max(0, order.plannedUnits - order.assignedUnits);
-  const hasRequestedItems = order.lines.length > 0;
 
   const handlePack = async () => {
     try {
@@ -112,11 +110,13 @@ export default function OrderPacking() {
     }
   };
 
-  const packDisabledReason = !hasRequestedItems
-    ? "This order has no requested items yet. Ask an admin or manager to add them."
-    : missingUnits > 0
-      ? `Scan ${missingUnits} more requested ${plural(missingUnits, "unit")} before marking this order as packed.`
-      : null;
+  const packDisabledReason = !canManage
+    ? null
+    : order.scannedUnits === 0
+      ? "Scan at least one IMEI into this order before marking it as packed."
+      : !order.isReadyToPack
+        ? "An admin or manager must set a selling price for every scanned phone type before this order can be packed."
+        : null;
 
   return (
     <div>
@@ -186,15 +186,15 @@ export default function OrderPacking() {
             }`}
           >
             <div className="rounded-2xl border border-border/80 bg-card px-4 py-3">
-              <p className="eyebrow">Requested units</p>
+              <p className="eyebrow">Scanned units</p>
               <p className="mt-1 font-mono text-2xl font-semibold leading-none">
-                {order.plannedUnits}
+                {order.scannedUnits}
               </p>
             </div>
             <div className="rounded-2xl border border-border/80 bg-card px-4 py-3">
-              <p className="eyebrow">Units scanned</p>
+              <p className="eyebrow">Phone types</p>
               <p className="mt-1 font-mono text-2xl font-semibold leading-none">
-                {order.assignedUnits}
+                {order.phoneCount}
               </p>
             </div>
             {showPrices ? (
@@ -217,14 +217,14 @@ export default function OrderPacking() {
             showPrices={Boolean(showPrices)}
           />
 
-          {isDraft ? (
+          {isDraft && canManage ? (
             <Tooltip>
               <TooltipTrigger asChild>
                 <span className="block">
                   <Button
                     type="button"
                     onClick={() => void handlePack()}
-                    disabled={!order.isFullyPacked || packOrder.isPending}
+                    disabled={!order.isReadyToPack || packOrder.isPending}
                     className="h-12 w-full rounded-2xl text-base font-medium"
                   >
                     {packOrder.isPending ? (
@@ -245,6 +245,26 @@ export default function OrderPacking() {
           {isDraft && packDisabledReason ? (
             <p className="rounded-2xl border border-border/80 bg-secondary/30 px-3.5 py-2.5 text-center text-[13px] leading-relaxed text-muted-foreground">
               {packDisabledReason}
+            </p>
+          ) : null}
+
+          {isDraft && canManage ? (
+            <Button
+              asChild
+              variant="outline"
+              className="h-11 w-full rounded-2xl border-border bg-card px-4"
+            >
+              <Link to={`/orders/${order.id}`}>
+                <ClipboardList className="mr-1.5 h-4 w-4" />
+                Review &amp; price phones
+              </Link>
+            </Button>
+          ) : null}
+
+          {isDraft && !canManage ? (
+            <p className="rounded-2xl border border-border/80 bg-secondary/30 px-3.5 py-2.5 text-center text-[13px] leading-relaxed text-muted-foreground">
+              Scan every IMEI for this order. An admin or manager sets prices and
+              marks the order as packed.
             </p>
           ) : null}
         </div>

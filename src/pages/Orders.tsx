@@ -86,7 +86,7 @@ export default function Orders() {
       <PageHeader
         eyebrow="Sales · Order management"
         title="Orders"
-        description="Create orders, choose requested models and selling prices, track packing progress, and invoice packed orders."
+        description="Create an order for a customer, let employees scan the IMEIs in, then review the phones, set their selling prices, pack and invoice."
         actions={<NewOrderSheet />}
       />
 
@@ -164,7 +164,7 @@ export default function Orders() {
           description={
             hasFilters
               ? "Try a different search term, status or date range."
-              : "Create an order for a customer, then add requested models and selling prices."
+              : "Create an order for a customer; employees scan the IMEIs in, then you review and price the phones."
           }
           action={!hasFilters ? <NewOrderSheet /> : undefined}
         />
@@ -198,9 +198,11 @@ export default function Orders() {
                       {order.customerName}
                     </h2>
                     <p className="mt-1 font-mono text-[12px] uppercase tracking-[0.08em] text-muted-foreground">
-                      {formatDateTimeWithTime(order.createdAt)} · {order.itemCount}{" "}
-                      {plural(order.itemCount, "planned unit")} · {order.imeiCount}{" "}
-                      scanned · {formatMoney(order.total)}
+                      {formatDateTimeWithTime(order.createdAt)} ·{" "}
+                      {order.imeiCount === 0
+                        ? "No IMEIs scanned yet"
+                        : `${order.imeiCount} scanned ${plural(order.imeiCount, "unit")} · ${order.phoneCount} ${plural(order.phoneCount, "phone type")} · ${order.pricedCount} priced`}
+                      {order.status !== "draft" ? ` · ${formatMoney(order.total)}` : ""}
                     </p>
                   </Link>
 
@@ -228,7 +230,7 @@ export default function Orders() {
                           ? "Review & invoice"
                           : order.status === "invoiced"
                             ? "View order"
-                            : "Manage order"}
+                            : "Review order"}
                         <ChevronRight className="ml-1 h-4 w-4" />
                       </Link>
                     </Button>

@@ -17,7 +17,13 @@ export function round2(value: number): number {
 export type OrderDetail = NonNullable<ReturnType<typeof buildOrderDetail>>;
 export type InvoicePayload = ReturnType<typeof buildInvoicePayload>;
 
-/** Order + customer record + priced line items + the scanned IMEI units. */
+/**
+ * Order + customer record + the scanned IMEIs grouped per phone type.
+ *
+ * Orders are built by scanning IMEIs into them, so the scanned units are the
+ * source of truth. A phone type group has a `lineId` / `unitPrice` only once
+ * the manager has set a selling price for it (order_items row).
+ */
 export function buildOrderDetail(orderId: number) {
   const order = db
     .select({
@@ -40,35 +46,6 @@ export function buildOrderDetail(orderId: number) {
     .get();
   if (!order) return null;
 
-  const lineRows = db
-    .select({
-      id: orderItems.id,
-      phoneModelId: orderItems.phoneModelId,
-      modelName: phoneModels.modelName,
-      quantity: orderItems.quantity,
-      unitPrice: orderItems.unitPrice,
-      assignedQuantity: sql<number>`(
-        select count(*) from inventory_items ii
-        where ii.order_id = ${orderItems.orderId}
-          and ii.phone_model_id = ${orderItems.phoneModelId}
-      )`,
-    })
-    .from(orderItems)
-    .innerJoin(phoneModels, eq(phoneModels.id, orderItems.phoneModelId))
-    .where(eq(orderItems.orderId, orderId))
-    .orderBy(asc(phoneModels.modelName), asc(orderItems.id))
-    .all();
-
-  const lines = lineRows.map((line) => {
-    const assignedQuantity = Number(line.assignedQuantity ?? 0);
-    return {
-      ...line,
-      assignedQuantity,
-      remainingQuantity: Math.max(0, line.quantity - assignedQuantity),
-      lineTotal: round2(line.quantity * line.unitPrice),
-    };
-  });
-
   const units = db
     .select({
       id: inventoryItems.id,
@@ -84,31 +61,79 @@ export function buildOrderDetail(orderId: number) {
     .orderBy(asc(phoneModels.modelName), asc(inventoryItems.imei))
     .all();
 
-  const totalUnits = lines.reduce((sum, line) => sum + line.quantity, 0);
+  const lineRows = db
+    .select({
+      id: orderItems.id,
+      phoneModelId: orderItems.phoneModelId,
+      quantity: orderItems.quantity,
+      unitPrice: orderItems.unitPrice,
+    })
+    .from(orderItems)
+    .where(eq(orderItems.orderId, orderId))
+    .all();
+  const linesByModel = new Map(lineRows.map((line) => [line.phoneModelId, line]));
+
+  const modelIds = Array.from(new Set(units.map((unit) => unit.phoneModelId)));
+  const scannedGroups = modelIds.map((phoneModelId) => {
+    const modelUnits = units.filter((unit) => unit.phoneModelId === phoneModelId);
+    const line = linesByModel.get(phoneModelId);
+    const unitPrice = line ? line.unitPrice : null;
+    const scannedCount = modelUnits.length;
+    return {
+      phoneModelId,
+      modelName: modelUnits[0]?.modelName ?? "",
+      scannedCount,
+      lineId: line ? line.id : null,
+      unitPrice,
+      lineTotal: unitPrice !== null ? round2(scannedCount * unitPrice) : null,
+      imeis: modelUnits.map((unit) => unit.imei),
+    };
+  });
+
+  // Priced lines for phone types that still have scanned IMEIs (invoicing
+  // integrity relies on these quantities matching the scanned units).
+  const lines = scannedGroups
+    .filter((group) => group.lineId !== null && group.unitPrice !== null)
+    .map((group) => ({
+      id: group.lineId as number,
+      phoneModelId: group.phoneModelId,
+      modelName: group.modelName,
+      quantity: group.scannedCount,
+      unitPrice: group.unitPrice as number,
+      lineTotal: round2(group.scannedCount * (group.unitPrice as number)),
+    }));
+
+  const pricedCount = scannedGroups.filter((group) => group.unitPrice !== null).length;
+  const totalUnits = units.length;
   const grandTotal = round2(
-    lines.reduce((sum, line) => sum + line.quantity * line.unitPrice, 0),
+    scannedGroups.reduce((sum, group) => sum + (group.lineTotal ?? 0), 0),
   );
-  const assignedUnits = units.length;
-  const isFullyPacked =
-    lines.length > 0 &&
-    lines.every((line) => line.assignedQuantity === line.quantity);
+  const missingPrices = scannedGroups.filter((group) => group.unitPrice === null).length;
 
   return {
     ...order,
     invoiceNumber: order.invoiceNumber ?? null,
     lines,
-    units,
+    scannedGroups,
+    units: units.map((unit) => {
+      const line = linesByModel.get(unit.phoneModelId);
+      return { ...unit, unitPrice: line ? line.unitPrice : null };
+    }),
     totalUnits,
-    assignedUnits,
-    isFullyPacked,
+    scannedUnits: totalUnits,
+    phoneCount: scannedGroups.length,
+    pricedCount,
+    missingPrices,
+    isReadyToPack: totalUnits > 0 && missingPrices === 0,
     grandTotal,
   };
 }
 
 /**
  * Invoice = page 1 summary lines + page 2+ IMEI manifest groups.
- * The grand total is always recomputed from order_items and checked against the
- * stored immutable invoice record, so it can never drift from the quantities.
+ * The grand total is always recomputed from the scanned IMEIs and their
+ * selling prices, and checked against the stored immutable invoice record, so
+ * it can never drift from the units.
  */
 export function buildInvoicePayload(orderId: number) {
   const detail = buildOrderDetail(orderId);
@@ -131,19 +156,19 @@ export function buildInvoicePayload(orderId: number) {
     detail.lines.reduce((sum, line) => sum + round2(line.quantity * line.unitPrice), 0),
   );
 
+  if (detail.missingPrices > 0) {
+    throw new AppError(
+      500,
+      "INVOICE_PRICES_MISSING",
+      "Every scanned phone type must have a selling price on the invoice.",
+    );
+  }
+
   if (Math.abs(sumOfLineTotals - detail.grandTotal) > 0.005) {
     throw new AppError(
       500,
       "INVOICE_TOTAL_MISMATCH",
       "Invoice total does not match the sum of its line items.",
-    );
-  }
-
-  if (detail.units.length !== detail.totalUnits) {
-    throw new AppError(
-      500,
-      "INVOICE_ITEM_MISMATCH",
-      "Invoice IMEI count does not match the invoiced quantities.",
     );
   }
 
@@ -158,27 +183,21 @@ export function buildInvoicePayload(orderId: number) {
     );
   }
 
-  const groups = detail.lines.map((line) => {
-    const imeis = detail.units
-      .filter((unit) => unit.phoneModelId === line.phoneModelId)
-      .map((unit) => unit.imei)
-      .sort();
-
-    if (imeis.length !== line.quantity) {
+  const groups = detail.scannedGroups.map((group) => {
+    if (group.unitPrice === null) {
       throw new AppError(
         500,
-        "INVOICE_ITEM_MISMATCH",
-        `IMEI count for "${line.modelName}" does not match its quantity.`,
+        "INVOICE_PRICES_MISSING",
+        `Selling price for "${group.modelName}" is missing.`,
       );
     }
-
     return {
-      phoneModelId: line.phoneModelId,
-      modelName: line.modelName,
-      quantity: line.quantity,
-      unitPrice: line.unitPrice,
-      lineTotal: line.lineTotal,
-      imeis,
+      phoneModelId: group.phoneModelId,
+      modelName: group.modelName,
+      quantity: group.scannedCount,
+      unitPrice: group.unitPrice,
+      lineTotal: round2(group.scannedCount * group.unitPrice),
+      imeis: [...group.imeis].sort(),
     };
   });
 

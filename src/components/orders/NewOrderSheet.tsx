@@ -67,7 +67,9 @@ export function NewOrderSheet() {
         orderNumber: values.orderNumber,
         customerId: values.customerId,
       });
-      toast.success(`Order ${created.orderNumber} created — add requested models.`);
+      toast.success(
+        `Order ${created.orderNumber} created — employees can now scan IMEIs into it.`,
+      );
       setOpen(false);
       navigate(`/orders/${created.id}`);
     } catch (error) {
@@ -106,8 +108,8 @@ export function NewOrderSheet() {
             New order
           </SheetTitle>
           <SheetDescription>
-            Pick the customer. On the next step you'll add the requested models
-            and their selling prices.
+            Pick the customer. Employees scan the IMEIs into the order next, then
+            you review the phones and set their selling prices.
           </SheetDescription>
         </SheetHeader>
 

@@ -14,7 +14,7 @@ import {
   ORDER_STATUSES,
   createOrderInputSchema,
   orderCustomerUpdateInputSchema,
-  orderItemInputSchema,
+  orderItemPriceInputSchema,
   orderItemUpdateInputSchema,
   todayIsoDate,
 } from "../../../src/lib/validation";
@@ -26,7 +26,6 @@ import {
   parseId,
 } from "../errors";
 import { buildOrderDetail } from "../orderData";
-import { availableInStockForType, stockOptionsForOrder } from "../stock";
 import { logAudit } from "../audit";
 import { currentUser, requireAuth, requireManager } from "../middleware/auth";
 import {
@@ -43,7 +42,7 @@ import {
 
 export const ordersRouter = Router();
 
-// Orders management is admin/manager only. Employees use /packing/orders.
+// Orders management is admin/manager only. Employees scan IMEIs via /packing/orders.
 ordersRouter.use("/orders", requireAuth, requireManager);
 
 ordersRouter.get("/orders", (req, res) => {
@@ -99,9 +98,16 @@ ordersRouter.get("/orders", (req, res) => {
       packedAt: orders.packedAt,
       status: orders.status,
       invoiceNumber: invoices.invoiceNumber,
-      itemCount: sql<number>`coalesce((select sum(quantity) from order_items where order_items.order_id = ${orders.id}), 0)`,
+      phoneCount: sql<number>`(select count(distinct phone_model_id) from inventory_items where inventory_items.order_id = ${orders.id})`,
       imeiCount: sql<number>`(select count(*) from inventory_items where inventory_items.order_id = ${orders.id})`,
-      total: sql<number>`coalesce((select sum(quantity * unit_price) from order_items where order_items.order_id = ${orders.id}), 0)`,
+      pricedCount: sql<number>`(select count(*) from order_items oi where oi.order_id = ${orders.id} and exists (select 1 from inventory_items ii where ii.order_id = ${orders.id} and ii.phone_model_id = oi.phone_model_id))`,
+      total: sql<number>`coalesce((
+        select sum(
+          (select count(*) from inventory_items ii
+             where ii.order_id = ${orders.id} and ii.phone_model_id = oi.phone_model_id) * oi.unit_price
+        )
+        from order_items oi where oi.order_id = ${orders.id}
+      ), 0)`,
     })
     .from(orders)
     .innerJoin(customers, eq(customers.id, orders.customerId))
@@ -118,8 +124,9 @@ ordersRouter.get("/orders", (req, res) => {
   const items = rows.map((row) => ({
     ...row,
     invoiceNumber: row.invoiceNumber ?? null,
-    itemCount: Number(row.itemCount),
+    phoneCount: Number(row.phoneCount),
     imeiCount: Number(row.imeiCount),
+    pricedCount: Number(row.pricedCount),
     total: Math.round((Number(row.total) + Number.EPSILON) * 100) / 100,
   }));
 
@@ -143,6 +150,11 @@ ordersRouter.get("/orders/next-number", (_req, res) => {
   res.json({ orderNumber: `${prefix}${String(highest + 1).padStart(3, "0")}` });
 });
 
+/**
+ * Create an order. The manager only picks the customer (and the order number);
+ * employees scan the IMEIs into the draft order afterwards, and the manager
+ * sets the selling prices when reviewing it.
+ */
 ordersRouter.post("/orders", (req, res) => {
   const actor = currentUser(req);
   const input = parseBody(createOrderInputSchema, req.body);
@@ -194,17 +206,6 @@ ordersRouter.post("/orders", (req, res) => {
   });
 
   res.status(201).json(buildOrderDetail(created.id));
-});
-
-/**
- * Stock-aware phone type options for the order item picker: only phone types
- * with available in-stock IMEIs (in-stock minus units scanned into other open
- * orders). `excludeOrderId` lets editing an order's own line see its full pool.
- * Registered before `/orders/:id` so "item-options" is not parsed as an id.
- */
-ordersRouter.get("/orders/item-options", (req, res) => {
-  const excludeOrderId = positiveIntParam(req.query.orderId);
-  res.json({ items: stockOptionsForOrder(excludeOrderId) });
 });
 
 ordersRouter.get("/orders/:id", (req, res) => {
@@ -311,18 +312,20 @@ ordersRouter.delete("/orders/:id", (req, res) => {
   res.json({ ok: true, releasedUnits });
 });
 
+/**
+ * Set (or change) the selling price for a phone type that has scanned IMEIs
+ * in this order. Upserts the priced line: its quantity always mirrors the
+ * number of scanned IMEIs of that type.
+ */
 ordersRouter.post("/orders/:id/items", (req, res) => {
   const actor = currentUser(req);
   const orderId = parseId(req.params.id, "order id");
-  const input = parseBody(orderItemInputSchema, req.body);
+  const input = parseBody(orderItemPriceInputSchema, req.body);
 
   const order = db.select().from(orders).where(eq(orders.id, orderId)).get();
   if (!order) throw notFound(MESSAGES.orderNotFound, "ORDER_NOT_FOUND");
   if (order.status === "invoiced") {
     throw conflict(MESSAGES.orderLocked, "ORDER_LOCKED");
-  }
-  if (order.status !== "draft") {
-    throw conflict(MESSAGES.orderPlanLocked, "ORDER_NOT_DRAFT");
   }
 
   const model = db
@@ -334,8 +337,23 @@ ordersRouter.post("/orders/:id/items", (req, res) => {
     throw badRequest(MESSAGES.modelNotFound, "phoneModelId");
   }
 
-  const duplicate = db
-    .select({ id: orderItems.id })
+  const scanned = db
+    .select({ count: sql<number>`count(*)` })
+    .from(inventoryItems)
+    .where(
+      and(
+        eq(inventoryItems.orderId, orderId),
+        eq(inventoryItems.phoneModelId, model.id),
+      ),
+    )
+    .get();
+  const scannedCount = Number(scanned?.count ?? 0);
+  if (scannedCount <= 0) {
+    throw conflict(MESSAGES.orderItemNoUnits, "ORDER_ITEM_NO_UNITS", "phoneModelId");
+  }
+
+  const existing = db
+    .select()
     .from(orderItems)
     .where(
       and(
@@ -344,55 +362,48 @@ ordersRouter.post("/orders/:id/items", (req, res) => {
       ),
     )
     .get();
-  if (duplicate) {
-    throw conflict(MESSAGES.orderItemDuplicate, "ORDER_ITEM_DUPLICATE", "phoneModelId");
-  }
 
-  const available = availableInStockForType(model.id, orderId);
-  if (available <= 0) {
-    throw conflict(
-      `No in-stock units of "${model.modelName}" are available.`,
-      "ORDER_ITEM_NO_STOCK",
-      "phoneModelId",
-    );
+  let itemId: number;
+  if (existing) {
+    db.update(orderItems)
+      .set({ quantity: scannedCount, unitPrice: input.unitPrice })
+      .where(eq(orderItems.id, existing.id))
+      .run();
+    itemId = existing.id;
+  } else {
+    const created = db
+      .insert(orderItems)
+      .values({
+        orderId,
+        phoneModelId: model.id,
+        quantity: scannedCount,
+        unitPrice: input.unitPrice,
+      })
+      .returning()
+      .get();
+    itemId = created.id;
   }
-  if (input.quantity > available) {
-    throw conflict(
-      `Only ${available} unit${available === 1 ? "" : "s"} of "${model.modelName}" are available in stock.`,
-      "ORDER_ITEM_INSUFFICIENT_STOCK",
-      "quantity",
-    );
-  }
-
-  const created = db
-    .insert(orderItems)
-    .values({
-      orderId,
-      phoneModelId: model.id,
-      quantity: input.quantity,
-      unitPrice: input.unitPrice,
-    })
-    .returning()
-    .get();
 
   logAudit({
     userId: actor.id,
-    action: "order.item_add",
+    action: existing ? "order.item_update" : "order.item_add",
     entityType: "order",
     entityId: orderId,
     details: {
       orderNumber: order.orderNumber,
-      orderItemId: created.id,
+      orderItemId: itemId,
       phoneModelId: model.id,
       modelName: model.modelName,
-      quantity: input.quantity,
+      quantity: scannedCount,
+      ...(existing ? { fromUnitPrice: existing.unitPrice } : {}),
       unitPrice: input.unitPrice,
     },
   });
 
-  res.status(201).json(buildOrderDetail(orderId));
+  res.status(existing ? 200 : 201).json(buildOrderDetail(orderId));
 });
 
+/** Change the selling price of an already priced phone type. */
 ordersRouter.patch("/orders/:id/items/:itemId", (req, res) => {
   const actor = currentUser(req);
   const orderId = parseId(req.params.id, "order id");
@@ -419,48 +430,20 @@ ordersRouter.patch("/orders/:id/items/:itemId", (req, res) => {
     .get();
   if (!line) throw notFound("Order item not found.", "ORDER_ITEM_NOT_FOUND");
 
-  if (input.quantity !== undefined && order.status !== "draft") {
-    throw conflict(MESSAGES.orderPlanLocked, "ORDER_NOT_DRAFT");
-  }
-  if (input.quantity !== undefined) {
-    const assigned = db
-      .select({ count: sql<number>`count(*)` })
-      .from(inventoryItems)
-      .where(
-        and(
-          eq(inventoryItems.orderId, orderId),
-          eq(inventoryItems.phoneModelId, line.phoneModelId),
-        ),
-      )
-      .get();
-    const assignedCount = Number(assigned?.count ?? 0);
-    if (assignedCount > 0) {
-      throw conflict(
-        MESSAGES.orderItemUnitsLocked,
-        "ORDER_ITEM_HAS_UNITS",
-        "quantity",
-      );
-    }
-  }
-
-  const nextQuantity = input.quantity ?? line.quantity;
-  const nextUnitPrice = input.unitPrice ?? line.unitPrice;
-
-  if (input.quantity !== undefined) {
-    const available = availableInStockForType(line.phoneModelId, orderId);
-    if (nextQuantity > available) {
-      throw conflict(
-        available <= 0
-          ? `No in-stock units of "${line.modelName}" are available.`
-          : `Only ${available} unit${available === 1 ? "" : "s"} of "${line.modelName}" are available in stock.`,
-        "ORDER_ITEM_INSUFFICIENT_STOCK",
-        "quantity",
-      );
-    }
-  }
+  const scanned = db
+    .select({ count: sql<number>`count(*)` })
+    .from(inventoryItems)
+    .where(
+      and(
+        eq(inventoryItems.orderId, orderId),
+        eq(inventoryItems.phoneModelId, line.phoneModelId),
+      ),
+    )
+    .get();
+  const scannedCount = Number(scanned?.count ?? 0);
 
   db.update(orderItems)
-    .set({ quantity: nextQuantity, unitPrice: nextUnitPrice })
+    .set({ unitPrice: input.unitPrice, quantity: Math.max(1, scannedCount) })
     .where(eq(orderItems.id, itemId))
     .run();
 
@@ -474,72 +457,9 @@ ordersRouter.patch("/orders/:id/items/:itemId", (req, res) => {
       orderItemId: itemId,
       phoneModelId: line.phoneModelId,
       modelName: line.modelName,
-      fromQuantity: line.quantity,
-      toQuantity: nextQuantity,
+      quantity: scannedCount,
       fromUnitPrice: line.unitPrice,
-      toUnitPrice: nextUnitPrice,
-    },
-  });
-
-  res.json(buildOrderDetail(orderId));
-});
-
-ordersRouter.delete("/orders/:id/items/:itemId", (req, res) => {
-  const actor = currentUser(req);
-  const orderId = parseId(req.params.id, "order id");
-  const itemId = parseId(req.params.itemId, "order item id");
-
-  const order = db.select().from(orders).where(eq(orders.id, orderId)).get();
-  if (!order) throw notFound(MESSAGES.orderNotFound, "ORDER_NOT_FOUND");
-  if (order.status === "invoiced") {
-    throw conflict(MESSAGES.orderLocked, "ORDER_LOCKED");
-  }
-  if (order.status !== "draft") {
-    throw conflict(MESSAGES.orderPlanLocked, "ORDER_NOT_DRAFT");
-  }
-
-  const line = db
-    .select({
-      id: orderItems.id,
-      phoneModelId: orderItems.phoneModelId,
-      quantity: orderItems.quantity,
-      unitPrice: orderItems.unitPrice,
-      modelName: phoneModels.modelName,
-    })
-    .from(orderItems)
-    .innerJoin(phoneModels, eq(phoneModels.id, orderItems.phoneModelId))
-    .where(and(eq(orderItems.id, itemId), eq(orderItems.orderId, orderId)))
-    .get();
-  if (!line) throw notFound("Order item not found.", "ORDER_ITEM_NOT_FOUND");
-
-  const assigned = db
-    .select({ count: sql<number>`count(*)` })
-    .from(inventoryItems)
-    .where(
-      and(
-        eq(inventoryItems.orderId, orderId),
-        eq(inventoryItems.phoneModelId, line.phoneModelId),
-      ),
-    )
-    .get();
-  if (Number(assigned?.count ?? 0) > 0) {
-    throw conflict(MESSAGES.orderItemHasUnits, "ORDER_ITEM_HAS_UNITS");
-  }
-
-  db.delete(orderItems).where(eq(orderItems.id, itemId)).run();
-
-  logAudit({
-    userId: actor.id,
-    action: "order.item_remove",
-    entityType: "order",
-    entityId: orderId,
-    details: {
-      orderNumber: order.orderNumber,
-      orderItemId: itemId,
-      phoneModelId: line.phoneModelId,
-      modelName: line.modelName,
-      quantity: line.quantity,
-      unitPrice: line.unitPrice,
+      toUnitPrice: input.unitPrice,
     },
   });
 

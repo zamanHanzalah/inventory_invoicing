@@ -1,5 +1,5 @@
 import { Router } from "express";
-import { and, asc, desc, eq, sql } from "drizzle-orm";
+import { asc, desc, eq, sql } from "drizzle-orm";
 import { db } from "../../db/client";
 import {
   customers,
@@ -83,6 +83,23 @@ invoiceRouter.post(
       }
       orderNumber = order.orderNumber;
 
+      const scannedGroups = tx
+        .select({
+          phoneModelId: inventoryItems.phoneModelId,
+          count: sql<number>`count(*)`,
+        })
+        .from(inventoryItems)
+        .where(eq(inventoryItems.orderId, orderId))
+        .groupBy(inventoryItems.phoneModelId)
+        .all();
+
+      if (scannedGroups.length === 0) {
+        throw badRequest(
+          "An order cannot be invoiced without any scanned IMEIs.",
+          "items",
+        );
+      }
+
       const lines = tx
         .select({
           phoneModelId: orderItems.phoneModelId,
@@ -93,44 +110,26 @@ invoiceRouter.post(
         .where(eq(orderItems.orderId, orderId))
         .all();
 
-      totalUnits = lines.reduce((sum, line) => sum + line.quantity, 0);
-      if (totalUnits <= 0) {
-        throw badRequest("An order cannot be invoiced without any items.", "items");
-      }
-
-      for (const line of lines) {
-        const assigned = tx
-          .select({ count: sql<number>`count(*)` })
-          .from(inventoryItems)
-          .where(
-            and(
-              eq(inventoryItems.orderId, orderId),
-              eq(inventoryItems.phoneModelId, line.phoneModelId),
-            ),
-          )
-          .get();
-        if (Number(assigned?.count ?? 0) !== line.quantity) {
+      for (const group of scannedGroups) {
+        const line = lines.find((candidate) => candidate.phoneModelId === group.phoneModelId);
+        if (!line || !Number.isFinite(line.unitPrice) || line.unitPrice <= 0) {
+          throw badRequest(MESSAGES.orderPricesIncomplete, "items");
+        }
+        if (line.quantity !== Number(group.count)) {
           throw badRequest(
-            "Scan every requested unit before invoicing this order.",
+            "Line quantities must match the scanned IMEI counts before invoicing.",
             "items",
           );
         }
       }
 
-      const totalAssigned = tx
-        .select({ count: sql<number>`count(*)` })
-        .from(inventoryItems)
-        .where(eq(inventoryItems.orderId, orderId))
-        .get();
-      if (Number(totalAssigned?.count ?? 0) !== totalUnits) {
-        throw badRequest(
-          "Scan every requested unit before invoicing this order.",
-          "items",
-        );
-      }
+      totalUnits = scannedGroups.reduce((sum, group) => sum + Number(group.count), 0);
 
       grandTotal = round2(
-        lines.reduce((sum, line) => sum + line.quantity * line.unitPrice, 0),
+        scannedGroups.reduce((sum, group) => {
+          const line = lines.find((candidate) => candidate.phoneModelId === group.phoneModelId);
+          return sum + Number(group.count) * (line?.unitPrice ?? 0);
+        }, 0),
       );
 
       const now = new Date();

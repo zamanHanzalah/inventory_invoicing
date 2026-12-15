@@ -87,15 +87,25 @@ export function summarizeAudit(
     }
     case "order.item_add": {
       const name = stringValue(details.modelName);
-      return name ? `Requested item added: ${name}` : "Requested order item added";
+      const price = details.unitPrice;
+      const priceText =
+        price !== undefined && price !== null && price !== ""
+          ? ` · $${Number(price).toFixed(2)} per unit`
+          : "";
+      return name
+        ? `Selling price set for ${name}${priceText}`
+        : "Selling price set for scanned phone";
     }
     case "order.item_update": {
       const name = stringValue(details.modelName);
-      return name ? `Requested item updated: ${name}` : "Requested order item updated";
-    }
-    case "order.item_remove": {
-      const name = stringValue(details.modelName);
-      return name ? `Requested item removed: ${name}` : "Requested order item removed";
+      const price = details.unitPrice ?? details.toUnitPrice;
+      const priceText =
+        price !== undefined && price !== null && price !== ""
+          ? ` · $${Number(price).toFixed(2)} per unit`
+          : "";
+      return name
+        ? `Selling price updated for ${name}${priceText}`
+        : "Selling price updated for scanned phone";
     }
     case "order.pack": {
       const orderNumber = stringValue(details.orderNumber);

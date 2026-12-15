@@ -67,7 +67,6 @@ const ACTION_OPTIONS = [
   "order.delete",
   "order.item_add",
   "order.item_update",
-  "order.item_remove",
   "order.scan_batch",
   "order.pack",
   "order.invoice",

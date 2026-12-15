@@ -45,11 +45,12 @@ async function createEmployee(page: Page, username: string, password: string) {
 const tenths = (stamp: string) => stamp.slice(-10);
 
 /**
- * Critical journey: receive a shipment, plan requested items as a manager,
- * have an employee pack the exact requested IMEIs, then invoice as a manager
- * and confirm the invoiced order is locked.
+ * Critical journey: receive a shipment, create an order by picking only the
+ * customer, have an employee scan the IMEIs into it, then review the scanned
+ * phones, set their selling prices, pack and invoice as a manager — and
+ * confirm the invoiced order is locked.
  */
-test("manager plans an order, employee packs it exactly, manager invoices it", async ({
+test("manager creates a customer-only order, employee scans IMEIs, manager prices, packs and invoices it", async ({
   page,
 }) => {
   const stamp = Date.now().toString();
@@ -108,7 +109,7 @@ test("manager plans an order, employee packs it exactly, manager invoices it", a
   await modelCard.getByRole("button", { name: "Add all IMEIs" }).click();
   await expect(modelCard.getByText("3 IMEIs on record")).toBeVisible();
 
-  // ── Phase 2: manager creates the order and plans requested items ─────────
+  // ── Phase 2: manager creates the order — customer only ───────────────────
   await page.getByRole("link", { name: "Orders", exact: true }).click();
   await expect(page).toHaveURL(/\/orders$/);
 
@@ -126,28 +127,16 @@ test("manager plans an order, employee packs it exactly, manager invoices it", a
 
   await expect(page).toHaveURL(/\/orders\/\d+$/);
   await expect(page.getByRole("heading", { name: orderNumber })).toBeVisible();
+  // Nothing is requested up front: the order starts empty, awaiting scans.
+  await expect(page.getByText("No IMEIs scanned yet")).toBeVisible();
+  await expect(page.getByRole("button", { name: "Mark as packed" })).toBeDisabled();
   const orderUrl = page.url();
   const orderId = Number(page.url().match(/\/orders\/(\d+)$/)?.[1]);
-
-  const modelOptions = page.locator("#new-order-model option");
-  await expect
-    .poll(async () => modelOptions.count(), { timeout: 10_000 })
-    .toBeGreaterThan(1);
-  const modelOption = modelOptions.filter({ hasText: modelName });
-  // The in-stock selector shows the available count next to the phone type.
-  await expect(modelOption).toContainText("available");
-  const modelOptionValue = await modelOption.getAttribute("value");
-  expect(modelOptionValue).toBeTruthy();
-  await page.locator("#new-order-model").selectOption(modelOptionValue ?? "");
-  await page.locator("#new-order-qty").fill("2");
-  await page.locator("#new-order-price").fill("249");
-  await page.getByRole("button", { name: "Add item" }).click();
-  await expect(page.getByText(/2 × \$249\.00/)).toBeVisible();
 
   await createEmployee(page, username, password);
   await logout(page);
 
-  // ── Phase 3: employee packs the exact requested units ────────────────────
+  // ── Phase 3: employee scans all the IMEIs into the order ─────────────────
   await signIn(page, username, password);
   await expect(
     page.getByRole("heading", { name: "My warehouse workspace" }),
@@ -170,29 +159,41 @@ test("manager plans an order, employee packs it exactly, manager invoices it", a
   const packScan = page.getByLabel("IMEI");
   await packScan.fill(imei);
   await packScan.press("Enter");
-  await expect(page.getByText("1 of 2 scanned").first()).toBeVisible();
-  // Not every requested unit is scanned yet: packing must stay blocked.
-  const markPacked = page.getByRole("button", { name: "Mark as packed" });
-  await expect(markPacked).toBeDisabled();
+  await expect(page.getByText("1 scanned IMEI").first()).toBeVisible();
+  // Employees do not pack: no pack button, and no prices are shown.
+  await expect(page.getByRole("button", { name: "Mark as packed" })).toHaveCount(0);
 
   await packScan.fill(bulkImeiA);
   await packScan.press("Enter");
-  await expect(page.getByText("2 of 2 scanned").first()).toBeVisible();
-  await expect(markPacked).toBeEnabled();
-  // An extra unit beyond the requested quantity is rejected.
+  await expect(page.getByText("2 scanned IMEIs").first()).toBeVisible();
+
+  // Scan any phone type, any quantity — no requested-model cap.
   await packScan.fill(bulkImeiB);
   await packScan.press("Enter");
-  await expect(
-    page.getByText("All requested units of this model have already been scanned."),
-  ).toBeVisible();
-
-  await markPacked.click();
-  await expect(page).toHaveURL(/\/packing$/);
+  await expect(page.getByText("3 scanned IMEIs").first()).toBeVisible();
   await logout(page);
 
-  // ── Phase 4: manager invoices the packed order ───────────────────────────
+  // ── Phase 4: manager reviews phones, prices them, packs and invoices ─────
   await signIn(page, E2E_ADMIN.username, E2E_ADMIN.password);
   await page.goto(orderUrl);
+  await expect(page.getByRole("heading", { name: orderNumber })).toBeVisible();
+  // Every scanned phone type has its IMEIs listed under it, still unpriced.
+  await expect(page.getByText("Needs price")).toBeVisible();
+  await expect(page.getByText(imei, { exact: true })).toBeVisible();
+  await expect(page.getByText(bulkImeiA, { exact: true })).toBeVisible();
+  await expect(page.getByText(bulkImeiB, { exact: true })).toBeVisible();
+  // Packing stays blocked until every scanned phone type has a selling price.
+  const markPackedOnReview = page.getByRole("button", { name: "Mark as packed" });
+  await expect(markPackedOnReview).toBeDisabled();
+
+  const priceInput = page.getByLabel("Selling price per unit").first();
+  await priceInput.fill("249");
+  await page.getByRole("button", { name: "Set price" }).click();
+  await expect(page.getByText("Priced", { exact: true })).toBeVisible();
+  await expect(markPackedOnReview).toBeEnabled();
+  await markPackedOnReview.click();
+  await expect(page.getByRole("button", { name: "Generate invoice" })).toBeVisible();
+
   // Manager dashboard surfaces packed orders awaiting invoicing.
   await page.goto("/");
   const pendingSection = page
@@ -220,15 +221,17 @@ test("manager plans an order, employee packs it exactly, manager invoices it", a
   await expect(summaryRow).toHaveCount(1);
   await expect(summaryRow.getByRole("cell")).toHaveText([
     modelName,
-    "2",
+    "3",
     "$249.00",
-    "$498.00",
+    "$747.00",
   ]);
   await expect(page.getByRole("cell", { name: imei, exact: true })).toBeVisible();
   await expect(
     page.getByRole("cell", { name: bulkImeiA, exact: true }),
   ).toBeVisible();
-  await expect(page.getByText(bulkImeiB, { exact: true })).toHaveCount(0);
+  await expect(
+    page.getByRole("cell", { name: bulkImeiB, exact: true }),
+  ).toBeVisible();
 
   // ── Lock check: an invoiced order is read-only ───────────────────────────
   // Further edits to an invoiced order are rejected.
@@ -548,7 +551,7 @@ test("admin database console inspects tables and safely clears operational data"
     expect(body.error.code).toBe("TABLE_PROTECTED");
   }
 
-  // Create a disposable draft order (with a requested item), then clear orders.
+  // Create a disposable draft order (customer only), then clear orders.
   const stamp = Date.now().toString();
   const suffix = stamp.slice(-6);
   const orderNumber = `DB-CLR-${suffix}`;

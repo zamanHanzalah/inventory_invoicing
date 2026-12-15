@@ -90,7 +90,7 @@ export default function Packing() {
       <PageHeader
         eyebrow="Fulfillment · Packing queue"
         title="Packing"
-        description="Draft orders waiting to be packed. Open an order, scan the requested IMEIs, then mark it packed once every unit is assigned."
+        description="Draft orders waiting for their phones. Open an order and scan every IMEI that belongs to it — then an admin or manager prices the phones and marks it packed."
         actions={
           canManage ? (
             <Button asChild variant="outline" className="h-11 rounded-2xl border-border bg-card px-4">
@@ -164,7 +164,7 @@ export default function Packing() {
           description={
             hasFilters
               ? "Try a different search term or date range."
-              : "Orders created by an admin or manager will appear here while they are waiting to be packed."
+              : "Draft orders created by an admin or manager appear here so employees can scan the IMEIs into them."
           }
         />
       ) : (
@@ -176,13 +176,6 @@ export default function Packing() {
             )}
           >
             {orders.map((order) => {
-              const progress =
-                order.plannedUnits > 0
-                  ? Math.min(
-                      100,
-                      Math.round((order.assignedUnits / order.plannedUnits) * 100),
-                    )
-                  : 0;
               return (
                 <li key={order.id} className="panel p-4 sm:p-5">
                   <div className="flex flex-col gap-4 sm:flex-row sm:items-center">
@@ -197,7 +190,7 @@ export default function Packing() {
                         <span className="rounded-full bg-secondary/70 px-2.5 py-0.5 font-mono text-[11px] uppercase tracking-[0.08em] text-muted-foreground">
                           Draft
                         </span>
-                        {order.isFullyPacked ? (
+                        {canManage && order.isReadyToPack && order.scannedUnits > 0 ? (
                           <span className="rounded-full bg-[hsl(168_55%_92%)] px-2.5 py-0.5 font-mono text-[11px] font-medium uppercase tracking-[0.08em] text-[hsl(173_60%_20%)]">
                             Ready to pack
                           </span>
@@ -208,26 +201,21 @@ export default function Packing() {
                       </h2>
                       <p className="mt-1 font-mono text-[12px] uppercase tracking-[0.08em] text-muted-foreground">
                         {formatDateTimeWithTime(order.createdAt)} ·{" "}
-                        {order.assignedUnits} of {order.plannedUnits} requested{" "}
-                        {plural(order.plannedUnits, "unit")} scanned
+                        {order.scannedUnits === 0
+                          ? "No IMEIs scanned yet"
+                          : `${order.scannedUnits} ${plural(order.scannedUnits, "IMEI")} scanned · ${order.phoneCount} ${plural(order.phoneCount, "phone type")}`}
                       </p>
-                      <div className="mt-2.5 h-1.5 w-full max-w-[320px] overflow-hidden rounded-full bg-border/70">
-                        <div
-                          className="h-full rounded-full bg-primary transition-[width]"
-                          style={{ width: `${progress}%` }}
-                        />
-                      </div>
                     </Link>
 
                     <div className="flex shrink-0 items-center gap-2">
                       <Button
                         asChild
                         className="h-11 rounded-2xl px-4"
-                        variant={order.isFullyPacked ? "default" : "outline"}
+                        variant={order.isReadyToPack ? "default" : "outline"}
                       >
                         <Link to={`/packing/${order.id}`}>
                           <PackageSearch className="mr-1.5 h-4 w-4" />
-                          {order.plannedUnits === 0 ? "View order" : "Open packing"}
+                          {order.scannedUnits === 0 ? "Start scanning" : "Open packing"}
                           <ArrowRight className="ml-1 h-4 w-4" />
                         </Link>
                       </Button>

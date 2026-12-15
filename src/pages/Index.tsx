@@ -54,9 +54,12 @@ function PendingOrderRow({
           </p>
           <p className="mt-0.5 truncate text-[14px] text-muted-foreground">
             {order.customerName} ·{" "}
-            {order.itemCount === 0
-              ? "No units requested yet"
-              : `${order.imeiCount} of ${order.itemCount} ${plural(order.itemCount, "unit")} scanned`}
+            {order.imeiCount === 0
+              ? "No IMEIs scanned yet"
+              : `${order.imeiCount} scanned · ${order.phoneCount} ${plural(
+                  order.phoneCount,
+                  "phone type",
+                )} · ${order.pricedCount} priced`}
           </p>
           <p className="mt-0.5 truncate font-mono text-[11px] uppercase tracking-[0.1em] text-muted-foreground">
             {timeLabel}
@@ -115,8 +118,8 @@ export default function Index() {
   });
 
   const pendingInvoicing = packedOrders?.items ?? [];
-  // Every draft order still needs action: plan items, scan remaining units,
-  // or mark as packed once fully scanned.
+  // Every draft order still needs action: scan IMEIs in, price the phones,
+  // or mark it as packed once every scanned phone type is priced.
   const pendingPackingDrafts = draftOrders?.items ?? [];
   const pendingLoading = packedLoading || draftLoading;
   const pendingCount = pendingInvoicing.length + pendingPackingDrafts.length;
@@ -149,7 +152,7 @@ export default function Index() {
           number: "02",
           title: "Pack",
           description:
-            "Scan requested IMEIs into draft orders and mark them packed.",
+            "Employees scan IMEIs into draft orders; review prices and pack.",
           meta: stats?.orders
             ? `${openOrders} open ${plural(openOrders, "order")}`
             : "—",
@@ -181,7 +184,7 @@ export default function Index() {
           number: "02",
           title: "Pack",
           description:
-            "Scan the requested IMEIs into a draft order, then mark it packed.",
+            "Scan the IMEIs for each draft order — a manager prices and packs it.",
           meta: stats
             ? `${stats.draftOrders ?? 0} draft ${plural(stats.draftOrders ?? 0, "order")}`
             : "—",
@@ -207,8 +210,8 @@ export default function Index() {
         title={canManage ? "Stock, orders and invoices" : "My warehouse workspace"}
         description={
           canManage
-            ? "Three steps from pallet to invoice: receive the shipment, pack the order by IMEI, then invoice it. Everything is stored locally in SQLite."
-            : "Receive stock into active shipments, pack draft orders by requested IMEI, and search the current inventory."
+            ? "Three steps from pallet to invoice: receive the shipment, scan the IMEIs into each order and price the phones, then invoice it. Everything is stored locally in SQLite."
+            : "Receive stock into active shipments, scan all IMEIs for each draft order, and search the current inventory."
         }
       />
 
@@ -354,14 +357,14 @@ export default function Index() {
               {pendingPackingDrafts.length > 0 ? (
                 <div>
                   <p className="eyebrow mb-2.5">
-                    Draft · still to pack ({pendingPackingDrafts.length})
+                    Draft · scanning or pricing ({pendingPackingDrafts.length})
                   </p>
                   <ul className="space-y-2.5">
                     {pendingPackingDrafts.map((order) => (
                       <PendingOrderRow
                         key={order.id}
                         order={order}
-                        actionLabel="View packing status"
+                        actionLabel="Review order"
                       />
                     ))}
                   </ul>
@@ -406,9 +409,9 @@ export default function Index() {
                           {order.orderNumber}
                         </p>
                         <p className="mt-0.5 truncate text-[14px] text-muted-foreground">
-                          {order.customerName} · {order.assignedUnits} of{" "}
-                          {order.plannedUnits}{" "}
-                          {plural(order.plannedUnits, "unit")} scanned
+                          {order.customerName} · {order.scannedUnits}{" "}
+                          {plural(order.scannedUnits, "IMEI")} scanned ·{" "}
+                          {order.phoneCount} {plural(order.phoneCount, "phone type")}
                         </p>
                       </div>
                       <span className="shrink-0 rounded-full bg-secondary px-2.5 py-0.5 font-mono text-[11px] uppercase tracking-[0.08em] text-muted-foreground">
