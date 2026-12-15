@@ -17,6 +17,9 @@ database.sqlite
 database.sqlite-wal
 database.sqlite-shm
 
+# Local environment secrets (session signing key)
+.env
+
 # Editor directories and files
 .vscode/*
 !.vscode/extensions.json

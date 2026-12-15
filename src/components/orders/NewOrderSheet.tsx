@@ -5,8 +5,10 @@ import { zodResolver } from "@hookform/resolvers/zod";
 import { Loader2, Plus } from "lucide-react";
 import { toast } from "sonner";
 import { ApiError } from "@/lib/api";
+import { useAuth } from "@/lib/auth";
 import { useCreateOrder, useNextOrderNumber } from "@/lib/queries";
 import { orderFormSchema, type OrderFormValues } from "@/lib/validation";
+import { CustomerPicker } from "@/components/parties/CustomerPicker";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import {
@@ -31,11 +33,12 @@ export function NewOrderSheet() {
   const navigate = useNavigate();
   const createOrder = useCreateOrder();
   const nextNumber = useNextOrderNumber(open);
+  const { canManage } = useAuth();
 
   const form = useForm<OrderFormValues>({
     resolver: zodResolver(orderFormSchema),
     mode: "onChange",
-    defaultValues: { orderNumber: "", customerName: "", customerContact: "" },
+    defaultValues: { orderNumber: "", customerId: undefined },
   });
 
   // Pre-fill with the server's suggestion (ORD-YYYYMMDD-001) whenever it arrives.
@@ -53,8 +56,7 @@ export function NewOrderSheet() {
     if (next) {
       form.reset({
         orderNumber: nextNumber.data?.orderNumber ?? "",
-        customerName: "",
-        customerContact: "",
+        customerId: undefined,
       });
     }
   };
@@ -63,18 +65,17 @@ export function NewOrderSheet() {
     try {
       const created = await createOrder.mutateAsync({
         orderNumber: values.orderNumber,
-        customerName: values.customerName,
-        customerContact: values.customerContact?.trim()
-          ? values.customerContact.trim()
-          : undefined,
+        customerId: values.customerId,
       });
       toast.success(`Order ${created.orderNumber} created — start scanning IMEIs.`);
       setOpen(false);
       navigate(`/orders/${created.id}`);
     } catch (error) {
       if (error instanceof ApiError) {
-        if (error.field === "orderNumber") {
-          form.setError("orderNumber", { message: error.message });
+        if (error.field) {
+          form.setError(error.field as keyof OrderFormValues, {
+            message: error.message,
+          });
         } else if (error.fields) {
           for (const [field, message] of Object.entries(error.fields)) {
             form.setError(field as keyof OrderFormValues, { message });
@@ -105,7 +106,8 @@ export function NewOrderSheet() {
             New order
           </SheetTitle>
           <SheetDescription>
-            Create the order, then scan the IMEIs of the phones going into it.
+            Pick the customer, then scan the IMEIs of the phones going into the
+            order.
           </SheetDescription>
         </SheetHeader>
 
@@ -130,7 +132,7 @@ export function NewOrderSheet() {
                       {...field}
                     />
                   </FormControl>
-                  <p className="mt-1.5 text-[12px] text-muted-foreground">
+                  <p className="mt-1.5 text-[13px] text-muted-foreground">
                     Suggested automatically, edit if your paperwork uses another format.
                   </p>
                   <FormMessage className="field-error" />
@@ -140,37 +142,30 @@ export function NewOrderSheet() {
 
             <FormField
               control={form.control}
-              name="customerName"
+              name="customerId"
               render={({ field }) => (
                 <FormItem>
-                  <FormLabel className="eyebrow">Customer name</FormLabel>
-                  <FormControl>
-                    <Input
-                      autoComplete="off"
-                      placeholder="e.g. Northline Mobile"
-                      className="h-12 rounded-2xl border-border bg-card px-4"
-                      {...field}
-                    />
-                  </FormControl>
-                  <FormMessage className="field-error" />
-                </FormItem>
-              )}
-            />
-
-            <FormField
-              control={form.control}
-              name="customerContact"
-              render={({ field }) => (
-                <FormItem>
-                  <FormLabel className="eyebrow">Customer contact (optional)</FormLabel>
-                  <FormControl>
-                    <Input
-                      autoComplete="off"
-                      placeholder="Phone or email"
-                      className="h-12 rounded-2xl border-border bg-card px-4"
-                      {...field}
-                    />
-                  </FormControl>
+                  <FormLabel htmlFor="order-customer" className="eyebrow">
+                    Customer
+                  </FormLabel>
+                  <CustomerPicker
+                    id="order-customer"
+                    value={field.value ?? null}
+                    onChange={(value) => field.onChange(value ?? undefined)}
+                    allowCreate={canManage}
+                    invalid={Boolean(form.formState.errors.customerId)}
+                  />
+                  {!canManage ? (
+                    <p className="mt-1.5 text-[13px] text-muted-foreground">
+                      Choose an existing customer. Ask an admin or manager to add
+                      new ones.
+                    </p>
+                  ) : (
+                    <p className="mt-1.5 text-[13px] text-muted-foreground">
+                      Search by name, or add a new customer without leaving this
+                      sheet.
+                    </p>
+                  )}
                   <FormMessage className="field-error" />
                 </FormItem>
               )}

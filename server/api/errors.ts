@@ -39,6 +39,14 @@ export function conflict(message: string, code: string, field?: string) {
   return new AppError(409, code, message, { field });
 }
 
+export function unauthorized(message = "Please sign in to continue.") {
+  return new AppError(401, "UNAUTHENTICATED", message);
+}
+
+export function forbidden(message = "You don't have permission to perform this action.") {
+  return new AppError(403, "FORBIDDEN", message);
+}
+
 export function fieldErrorsFromZod(error: ZodError): Record<string, string> {
   const fields: Record<string, string> = {};
   for (const issue of error.issues) {
@@ -91,6 +99,15 @@ export function translateSqliteError(error: unknown): AppError | null {
         "ORDER_ITEM_DUPLICATE",
       );
     }
+    if (message.includes("users.username")) {
+      return conflict("That username is already taken.", "USERNAME_TAKEN", "username");
+    }
+    if (message.includes("invoices.invoice_number")) {
+      return conflict("Invoice number is already in use.", "INVOICE_NUMBER_TAKEN");
+    }
+    if (message.includes("invoices.order_id")) {
+      return conflict("This order already has an invoice.", "ORDER_ALREADY_INVOICED");
+    }
     return conflict("This record already exists.", "UNIQUE_VIOLATION");
   }
 
@@ -113,17 +130,44 @@ export function translateSqliteError(error: unknown): AppError | null {
     if (message.includes("shipments_date_format")) {
       return badRequest("Shipment date must be a valid date.", "shipmentDate");
     }
-    if (message.includes("shipments_supplier_not_empty")) {
-      return badRequest("Supplier name is required.", "supplierName");
-    }
     if (message.includes("orders_status_valid")) {
       return badRequest("Invalid order status.", "status");
     }
     if (message.includes("orders_number_not_empty")) {
       return badRequest("Order number is required.", "orderNumber");
     }
-    if (message.includes("orders_customer_not_empty")) {
-      return badRequest("Customer name is required.", "customerName");
+    if (
+      message.includes("customers_name_not_empty") ||
+      message.includes("suppliers_name_not_empty")
+    ) {
+      return badRequest("Name is required.", "name");
+    }
+    if (
+      message.includes("customers_email_format") ||
+      message.includes("suppliers_email_format")
+    ) {
+      return badRequest("Enter a valid email address.", "email");
+    }
+    if (message.includes("users_role_valid")) {
+      return badRequest("Select a valid role.", "role");
+    }
+    if (message.includes("users_username_not_empty")) {
+      return badRequest("Username is required.", "username");
+    }
+    if (message.includes("users_password_not_empty")) {
+      return badRequest("Password is required.", "password");
+    }
+    if (message.includes("invoices_number_not_empty")) {
+      return badRequest("Invoice number is required.", "invoiceNumber");
+    }
+    if (message.includes("invoices_units_positive")) {
+      return badRequest("An invoice needs at least one unit.", "items");
+    }
+    if (message.includes("invoices_total_non_negative")) {
+      return badRequest("Invoice total cannot be negative.", "grandTotal");
+    }
+    if (message.includes("audit_logs_action_not_empty")) {
+      return badRequest("Audit action is required.", "action");
     }
     if (message.includes("inventory_items_status_consistency") || message.includes("inventory_items_status_valid")) {
       return conflict(
@@ -139,6 +183,16 @@ export function translateSqliteError(error: unknown): AppError | null {
       "A referenced record does not exist (or is still in use).",
       "foreignKey",
     );
+  }
+
+  if (code === "SQLITE_CONSTRAINT_TRIGGER") {
+    if (message.includes("audit_logs is append-only")) {
+      return forbidden("Audit log entries cannot be modified or deleted.");
+    }
+    if (message.includes("invoices are immutable")) {
+      return forbidden("Invoices cannot be modified or deleted once generated.");
+    }
+    return badRequest("The database rejected that change.", "constraint");
   }
 
   if (code === "SQLITE_CONSTRAINT_NOTNULL") {

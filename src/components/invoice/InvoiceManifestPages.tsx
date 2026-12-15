@@ -68,7 +68,9 @@ export function InvoiceManifestPages({ invoice }: { invoice: InvoicePayload }) {
           key={pageIndex}
           footer={
             <div className="flex items-center justify-between gap-3">
-              <span>{invoice.order.orderNumber} · IMEI manifest</span>
+              <span>
+                {invoice.invoiceNumber} · {invoice.order.orderNumber} · IMEI manifest
+              </span>
               <span>
                 Page {pageIndex + 2} of {totalPages}
               </span>
@@ -82,6 +84,9 @@ export function InvoiceManifestPages({ invoice }: { invoice: InvoicePayload }) {
               </p>
               <p className="mt-1 font-display text-xl font-semibold tracking-tight">
                 {invoice.order.orderNumber}
+              </p>
+              <p className="mt-0.5 font-mono text-[11px] font-medium tracking-[0.06em] text-[hsl(170_10%_45%)]">
+                {invoice.invoiceNumber}
               </p>
             </div>
             <p className="font-mono text-[11px] text-[hsl(170_10%_45%)]">

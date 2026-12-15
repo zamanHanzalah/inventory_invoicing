@@ -3,25 +3,20 @@ import { eq, sql } from "drizzle-orm";
 import { db } from "../../db/client";
 import { inventoryItems, orderItems, orders, shipments } from "../../db/schema";
 import { round2 } from "../orderData";
+import { currentUser, requireAuth } from "../middleware/auth";
 
 export const statsRouter = Router();
 
-statsRouter.get("/stats", (_req, res) => {
+statsRouter.get("/stats", requireAuth, (req, res) => {
+  const actor = currentUser(req);
+  const isManager = actor.role === "admin" || actor.role === "manager";
+
   const stock = db
     .select({
       inStock: sql<number>`coalesce(sum(case when status = 'in_stock' then 1 else 0 end), 0)`,
       sold: sql<number>`coalesce(sum(case when status = 'sold' then 1 else 0 end), 0)`,
     })
     .from(inventoryItems)
-    .get();
-
-  const invoicedValue = db
-    .select({
-      value: sql<number>`coalesce(sum(${orderItems.quantity} * ${orderItems.unitPrice}), 0)`,
-    })
-    .from(orderItems)
-    .innerJoin(orders, eq(orders.id, orderItems.orderId))
-    .where(eq(orders.status, "invoiced"))
     .get();
 
   const orderCounts = { draft: 0, packed: 0, invoiced: 0 };
@@ -35,6 +30,25 @@ statsRouter.get("/stats", (_req, res) => {
       orderCounts[row.status as keyof typeof orderCounts] = Number(row.count);
     }
   }
+
+  // Employees get a limited dashboard payload: stock and order counts only.
+  if (!isManager) {
+    res.json({
+      inStock: Number(stock?.inStock ?? 0),
+      sold: Number(stock?.sold ?? 0),
+      orders: orderCounts,
+    });
+    return;
+  }
+
+  const invoicedValue = db
+    .select({
+      value: sql<number>`coalesce(sum(${orderItems.quantity} * ${orderItems.unitPrice}), 0)`,
+    })
+    .from(orderItems)
+    .innerJoin(orders, eq(orders.id, orderItems.orderId))
+    .where(eq(orders.status, "invoiced"))
+    .get();
 
   const shipmentRow = db
     .select({ count: sql<number>`count(*)` })

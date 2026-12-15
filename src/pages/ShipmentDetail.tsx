@@ -94,7 +94,14 @@ export default function ShipmentDetail() {
         eyebrow={`${shipmentLabel(shipment.id)} · ${formatDateOnly(shipment.shipmentDate)}`}
         title={shipment.supplierName}
         description={
-          shipment.notes ??
+          [
+            shipment.supplierContactPerson,
+            shipment.supplierPhone,
+            shipment.supplierEmail,
+          ]
+            .filter(Boolean)
+            .join(" · ") ||
+          shipment.notes ||
           "Add the phone models on this delivery, then scan the IMEI of every unit as it is unpacked."
         }
       />

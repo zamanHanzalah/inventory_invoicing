@@ -8,6 +8,13 @@
       "when": 1797263344186,
       "tag": "0000_auto",
       "breakpoints": true
+    },
+    {
+      "idx": 1,
+      "version": "6",
+      "when": 1797310111939,
+      "tag": "0001_customers_auth",
+      "breakpoints": true
     }
   ]
 }

@@ -1,10 +1,7 @@
-import { useEffect, useRef, useState } from "react";
-import { Check, Loader2, ScanLine, X } from "lucide-react";
-import { ApiError } from "@/lib/api";
-import { useScanImei } from "@/lib/queries";
-import { IMEI_ERROR, isValidImei, normalizeImei } from "@/lib/validation";
-import { Button } from "@/components/ui/button";
-import { Input } from "@/components/ui/input";
+import { useRef, useState } from "react";
+import { Check, ScanLine, X } from "lucide-react";
+import { useScanBatch, useScanImei } from "@/lib/queries";
+import { ScannerInput, type ScanOutcome } from "@/components/ScannerInput";
 import { cn } from "@/lib/utils";
 
 type LogEntry = {
@@ -22,61 +19,21 @@ export function ScannerPanel({
   locked: boolean;
 }) {
   const scan = useScanImei(orderId);
-  const inputRef = useRef<HTMLInputElement>(null);
-  const flashTimer = useRef<number | null>(null);
+  const scanBatch = useScanBatch(orderId);
   const logKey = useRef(0);
-
-  const [value, setValue] = useState("");
-  const [error, setError] = useState<string | null>(null);
-  const [flash, setFlash] = useState(false);
   const [log, setLog] = useState<LogEntry[]>([]);
 
-  useEffect(
-    () => () => {
-      if (flashTimer.current) window.clearTimeout(flashTimer.current);
-    },
-    [],
-  );
-
-  const pushLog = (imei: string, ok: boolean, message: string) => {
+  const pushLog = (outcome: ScanOutcome) => {
     logKey.current += 1;
-    const entry: LogEntry = { key: logKey.current, imei, ok, message };
-    setLog((previous) => [entry, ...previous].slice(0, 5));
-  };
-
-  const flashSuccess = () => {
-    setFlash(true);
-    if (flashTimer.current) window.clearTimeout(flashTimer.current);
-    flashTimer.current = window.setTimeout(() => setFlash(false), 650);
-  };
-
-  const submit = async () => {
-    if (locked) return;
-    const raw = value;
-    if (raw.trim().length === 0) {
-      setError("Scan or type an IMEI.");
-      return;
-    }
-    if (!isValidImei(raw)) {
-      setError(IMEI_ERROR);
-      pushLog(raw, false, IMEI_ERROR);
-      return;
-    }
-
-    try {
-      await scan.mutateAsync(normalizeImei(raw));
-      pushLog(raw, true, "Added to this order");
-      setValue("");
-      setError(null);
-      flashSuccess();
-      inputRef.current?.focus();
-    } catch (err) {
-      const message =
-        err instanceof ApiError ? err.message : "Could not add the IMEI.";
-      setError(message);
-      pushLog(raw, false, message);
-      inputRef.current?.select();
-    }
+    const entry: LogEntry = {
+      key: logKey.current,
+      imei: outcome.imei || outcome.input,
+      ok: outcome.ok,
+      message: outcome.ok
+        ? "Added to this order"
+        : outcome.message ?? "Could not add the IMEI.",
+    };
+    setLog((previous) => [entry, ...previous].slice(0, 8));
   };
 
   return (
@@ -93,63 +50,23 @@ export function ScannerPanel({
         </span>
       </div>
 
-      <form
-        onSubmit={(event) => {
-          event.preventDefault();
-          void submit();
-        }}
-        className="mt-4"
-        noValidate
-      >
-        <div className="flex flex-col gap-2 sm:flex-row">
-          <div className="relative flex-1">
-            <ScanLine className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
-            <Input
-              ref={inputRef}
-              value={value}
-              onChange={(event) => {
-                setValue(event.target.value);
-                if (error) setError(null);
-              }}
-              disabled={locked}
-              inputMode="numeric"
-              autoComplete="off"
-              spellCheck={false}
-              autoFocus={!locked}
-              placeholder={locked ? "Order is locked" : "Scan or type 15-digit IMEI"}
-              aria-label="IMEI"
-              aria-invalid={Boolean(error)}
-              className={cn(
-                "input-mono h-14 rounded-2xl border-border bg-card pl-10 pr-4 text-[17px] transition-colors",
-                flash &&
-                  "border-[hsl(168_60%_34%)] ring-2 ring-[hsl(168_60%_34%)]/25",
-                error && "border-destructive ring-2 ring-destructive/15",
-              )}
-            />
-          </div>
-          <Button
-            type="submit"
-            disabled={locked || scan.isPending}
-            className="h-14 shrink-0 rounded-2xl px-6 text-base"
-          >
-            {scan.isPending ? (
-              <Loader2 className="h-5 w-5 animate-spin" />
-            ) : (
-              "Add"
-            )}
-          </Button>
-        </div>
-
-        {error ? (
-          <p className="field-error" role="alert">
-            {error}
-          </p>
-        ) : (
-          <p className="mt-2 text-[13px] text-muted-foreground">
-            Each scan reserves the unit for this order and marks it sold.
-          </p>
-        )}
-      </form>
+      <div className="mt-4">
+        <ScannerInput
+          size="lg"
+          disabled={locked}
+          submitLabel="Add"
+          placeholder={locked ? "Order is locked" : "Scan or type 15-digit IMEI"}
+          helperText="Each scan reserves the unit for this order and marks it sold. Paste several lines to pack in bulk."
+          onScan={async (imei) => {
+            await scan.mutateAsync(imei);
+          }}
+          onBulk={async (imeis) => {
+            const response = await scanBatch.mutateAsync(imeis);
+            return response.results;
+          }}
+          onResult={pushLog}
+        />
+      </div>
 
       {log.length > 0 ? (
         <div className="mt-5 border-t border-border/70 pt-3">
@@ -158,7 +75,7 @@ export function ScannerPanel({
             {log.map((entry) => (
               <li
                 key={entry.key}
-                className="flex items-start gap-2 rounded-xl bg-secondary/50 px-2.5 py-1.5 text-[12px]"
+                className="flex items-start gap-2 rounded-xl bg-secondary/50 px-2.5 py-1.5 text-[13px]"
               >
                 <span
                   className={cn(
@@ -181,9 +98,7 @@ export function ScannerPanel({
                   <span
                     className={cn(
                       "block leading-snug",
-                      entry.ok
-                        ? "text-muted-foreground"
-                        : "text-destructive",
+                      entry.ok ? "text-muted-foreground" : "text-destructive",
                     )}
                   >
                     {entry.message}

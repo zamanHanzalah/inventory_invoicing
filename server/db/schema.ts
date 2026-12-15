@@ -17,20 +17,92 @@ import {
  * Check bodies are written as raw SQL fragments so drizzle-kit emits them verbatim.
  */
 
+export const suppliers = sqliteTable(
+  "suppliers",
+  {
+    id: integer("id").primaryKey({ autoIncrement: true }),
+    name: text("name").notNull(),
+    contactPerson: text("contact_person"),
+    phone: text("phone"),
+    email: text("email"),
+    address: text("address"),
+    notes: text("notes"),
+    createdAt: text("created_at").notNull(),
+    updatedAt: text("updated_at").notNull(),
+  },
+  (table) => [
+    index("suppliers_name_idx").on(table.name),
+    index("suppliers_created_at_idx").on(table.createdAt),
+    check("suppliers_name_not_empty", sql`length(trim(name)) > 0`),
+    check(
+      "suppliers_email_format",
+      sql`email IS NULL OR trim(email) = '' OR email GLOB '*@*.*'`,
+    ),
+  ],
+);
+
+export const customers = sqliteTable(
+  "customers",
+  {
+    id: integer("id").primaryKey({ autoIncrement: true }),
+    name: text("name").notNull(),
+    contactPerson: text("contact_person"),
+    phone: text("phone"),
+    email: text("email"),
+    address: text("address"),
+    notes: text("notes"),
+    createdAt: text("created_at").notNull(),
+    updatedAt: text("updated_at").notNull(),
+  },
+  (table) => [
+    index("customers_name_idx").on(table.name),
+    index("customers_created_at_idx").on(table.createdAt),
+    check("customers_name_not_empty", sql`length(trim(name)) > 0`),
+    check(
+      "customers_email_format",
+      sql`email IS NULL OR trim(email) = '' OR email GLOB '*@*.*'`,
+    ),
+  ],
+);
+
+export const users = sqliteTable(
+  "users",
+  {
+    id: integer("id").primaryKey({ autoIncrement: true }),
+    username: text("username").notNull().unique(),
+    passwordHash: text("password_hash").notNull(),
+    role: text("role").notNull().default("employee"),
+    isActive: integer("is_active", { mode: "boolean" }).notNull().default(true),
+    createdAt: text("created_at").notNull(),
+    updatedAt: text("updated_at").notNull(),
+  },
+  (table) => [
+    index("users_role_idx").on(table.role),
+    check(
+      "users_role_valid",
+      sql`role IN ('admin','manager','employee')`,
+    ),
+    check("users_username_not_empty", sql`length(trim(username)) > 0`),
+    check("users_password_not_empty", sql`length(password_hash) > 0`),
+  ],
+);
+
 export const shipments = sqliteTable(
   "shipments",
   {
     id: integer("id").primaryKey({ autoIncrement: true }),
     shipmentDate: text("shipment_date").notNull(),
-    supplierName: text("supplier_name").notNull(),
+    supplierId: integer("supplier_id")
+      .notNull()
+      .references(() => suppliers.id, { onDelete: "restrict", onUpdate: "cascade" }),
     notes: text("notes"),
   },
-  () => [
+  (table) => [
+    index("shipments_supplier_idx").on(table.supplierId),
     check(
       "shipments_date_format",
       sql`shipment_date GLOB '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]'`,
     ),
-    check("shipments_supplier_not_empty", sql`length(trim(supplier_name)) > 0`),
   ],
 );
 
@@ -63,20 +135,43 @@ export const orders = sqliteTable(
   {
     id: integer("id").primaryKey({ autoIncrement: true }),
     orderNumber: text("order_number").notNull().unique(),
-    customerName: text("customer_name").notNull(),
-    customerContact: text("customer_contact"),
+    customerId: integer("customer_id")
+      .notNull()
+      .references(() => customers.id, { onDelete: "restrict", onUpdate: "cascade" }),
     createdAt: text("created_at").notNull(),
     status: text("status").notNull().default("draft"),
   },
   (table) => [
+    index("orders_customer_idx").on(table.customerId),
     index("orders_status_idx").on(table.status),
     index("orders_created_at_idx").on(table.createdAt),
-    check(
-      "orders_status_valid",
-      sql`status IN ('draft','packed','invoiced')`,
-    ),
+    check("orders_status_valid", sql`status IN ('draft','packed','invoiced')`),
     check("orders_number_not_empty", sql`length(trim(order_number)) > 0`),
-    check("orders_customer_not_empty", sql`length(trim(customer_name)) > 0`),
+  ],
+);
+
+export const invoices = sqliteTable(
+  "invoices",
+  {
+    id: integer("id").primaryKey({ autoIncrement: true }),
+    orderId: integer("order_id")
+      .notNull()
+      .unique()
+      .references(() => orders.id, { onDelete: "restrict", onUpdate: "cascade" }),
+    invoiceNumber: text("invoice_number").notNull().unique(),
+    totalUnits: integer("total_units").notNull(),
+    grandTotal: real("grand_total").notNull(),
+    createdAt: text("created_at").notNull(),
+    createdBy: integer("created_by").references(() => users.id, {
+      onDelete: "set null",
+      onUpdate: "cascade",
+    }),
+  },
+  (table) => [
+    index("invoices_created_at_idx").on(table.createdAt),
+    check("invoices_number_not_empty", sql`length(trim(invoice_number)) > 0`),
+    check("invoices_units_positive", sql`total_units > 0`),
+    check("invoices_total_non_negative", sql`grand_total >= 0`),
   ],
 );
 
@@ -139,9 +234,38 @@ export const orderItems = sqliteTable(
   ],
 );
 
+export const auditLogs = sqliteTable(
+  "audit_logs",
+  {
+    id: integer("id").primaryKey({ autoIncrement: true }),
+    userId: integer("user_id").references(() => users.id, {
+      onDelete: "set null",
+      onUpdate: "cascade",
+    }),
+    action: text("action").notNull(),
+    entityType: text("entity_type").notNull(),
+    entityId: text("entity_id"),
+    details: text("details"),
+    createdAt: text("created_at").notNull(),
+  },
+  (table) => [
+    index("audit_logs_created_at_idx").on(table.createdAt),
+    index("audit_logs_user_idx").on(table.userId),
+    index("audit_logs_action_idx").on(table.action),
+    index("audit_logs_entity_idx").on(table.entityType, table.entityId),
+    check("audit_logs_action_not_empty", sql`length(trim(action)) > 0`),
+  ],
+);
+
+export type Supplier = typeof suppliers.$inferSelect;
+export type Customer = typeof customers.$inferSelect;
+export type User = typeof users.$inferSelect;
+export type UserRole = User["role"];
 export type Shipment = typeof shipments.$inferSelect;
 export type PhoneModel = typeof phoneModels.$inferSelect;
 export type InventoryItem = typeof inventoryItems.$inferSelect;
 export type Order = typeof orders.$inferSelect;
 export type OrderItem = typeof orderItems.$inferSelect;
 export type OrderStatus = Order["status"];
+export type Invoice = typeof invoices.$inferSelect;
+export type AuditLog = typeof auditLogs.$inferSelect;

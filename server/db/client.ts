@@ -3,7 +3,7 @@ import Database from "better-sqlite3";
 import { drizzle } from "drizzle-orm/better-sqlite3";
 import * as schema from "./schema";
 import { runMigrations } from "./migrations";
-import { seedIfEmpty } from "./seed";
+import { ensureMissingInvoices, seedAdminUser, seedIfEmpty } from "./seed";
 
 export const DB_PATH = path.resolve(process.cwd(), "database.sqlite");
 
@@ -23,6 +23,8 @@ export function ensureDatabase(): Promise<void> {
   if (!ready) {
     ready = (async () => {
       await runMigrations(db);
+      seedAdminUser(db);
+      ensureMissingInvoices(db);
       seedIfEmpty(db);
     })().catch((error) => {
       // Forget the failure so the next call can retry after the cause is fixed.

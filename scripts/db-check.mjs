@@ -1,109 +1,118 @@
 /**
  * Raw-SQL constraint smoke test.
  *
- * Proves that SQLite itself (not just the UI or API) rejects bad data:
- * every case below must throw a SQLITE_CONSTRAINT error.
+ * Builds an in-memory database from the real migration files, then proves that
+ * SQLite itself (not just the UI or API) rejects bad data and enforces the
+ * append-only audit log / immutable invoice triggers.
  *
  * Run with: npm run db:check
  */
 import Database from "better-sqlite3";
+import { readFileSync } from "node:fs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
 
+const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const db = new Database(":memory:");
 db.pragma("foreign_keys = ON");
 
-db.exec(`
-  CREATE TABLE shipments (
-    id integer PRIMARY KEY AUTOINCREMENT,
-    shipment_date text NOT NULL,
-    supplier_name text NOT NULL,
-    notes text,
-    CONSTRAINT shipments_date_format CHECK(shipment_date GLOB '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]'),
-    CONSTRAINT shipments_supplier_not_empty CHECK(length(trim(supplier_name)) > 0)
-  );
-  CREATE TABLE phone_models (
-    id integer PRIMARY KEY AUTOINCREMENT,
-    shipment_id integer NOT NULL REFERENCES shipments(id),
-    model_name text NOT NULL,
-    unit_price real NOT NULL,
-    created_at text NOT NULL,
-    CONSTRAINT phone_models_price_range CHECK(unit_price > 0 AND unit_price <= 10000),
-    CONSTRAINT phone_models_name_length CHECK(length(trim(model_name)) BETWEEN 1 AND 100)
-  );
-  CREATE TABLE orders (
-    id integer PRIMARY KEY AUTOINCREMENT,
-    order_number text NOT NULL UNIQUE,
-    customer_name text NOT NULL,
-    customer_contact text,
-    created_at text NOT NULL,
-    status text NOT NULL DEFAULT 'draft',
-    CONSTRAINT orders_status_valid CHECK(status IN ('draft','packed','invoiced')),
-    CONSTRAINT orders_number_not_empty CHECK(length(trim(order_number)) > 0),
-    CONSTRAINT orders_customer_not_empty CHECK(length(trim(customer_name)) > 0)
-  );
-  CREATE TABLE inventory_items (
-    id integer PRIMARY KEY AUTOINCREMENT,
-    phone_model_id integer NOT NULL REFERENCES phone_models(id),
-    imei text NOT NULL UNIQUE,
-    status text NOT NULL DEFAULT 'in_stock',
-    received_at text NOT NULL,
-    sold_at text,
-    order_id integer REFERENCES orders(id),
-    CONSTRAINT inventory_items_imei_format CHECK(length(imei) = 15 AND imei NOT GLOB '*[^0-9]*'),
-    CONSTRAINT inventory_items_status_valid CHECK(status IN ('in_stock','sold')),
-    CONSTRAINT inventory_items_status_consistency CHECK((status = 'in_stock' AND order_id IS NULL) OR (status = 'sold' AND order_id IS NOT NULL))
-  );
-  CREATE TABLE order_items (
-    id integer PRIMARY KEY AUTOINCREMENT,
-    order_id integer NOT NULL REFERENCES orders(id),
-    phone_model_id integer NOT NULL REFERENCES phone_models(id),
-    quantity integer NOT NULL,
-    unit_price real NOT NULL,
-    CONSTRAINT order_items_quantity_positive CHECK(quantity > 0),
-    CONSTRAINT order_items_price_range CHECK(unit_price > 0 AND unit_price <= 10000)
-  );
-  CREATE UNIQUE INDEX order_items_order_model_unique ON order_items(order_id, phone_model_id);
-`);
+for (const file of [
+  "drizzle/0000_auto.sql",
+  "drizzle/0001_customers_auth.sql",
+]) {
+  const sqlText = readFileSync(path.join(root, file), "utf8");
+  const statements = sqlText
+    .split("--> statement-breakpoint")
+    .map((statement) => statement.trim())
+    .filter(Boolean);
+  for (const statement of statements) db.exec(statement);
+}
 
 const now = new Date().toISOString();
 
 // Valid baseline rows.
-db.prepare("INSERT INTO shipments (shipment_date, supplier_name) VALUES (?, ?)").run("2024-01-15", "Acme");
-db.prepare("INSERT INTO phone_models (shipment_id, model_name, unit_price, created_at) VALUES (1, ?, ?, ?)").run("iPhone 14", 749, now);
-db.prepare("INSERT INTO orders (order_number, customer_name, created_at) VALUES (?, ?, ?)").run("ORD-20240115-001", "Maya", now);
-db.prepare("INSERT INTO inventory_items (phone_model_id, imei, received_at) VALUES (1, ?, ?)").run("359123450100001", now);
+db.prepare(
+  "INSERT INTO suppliers (name, created_at, updated_at) VALUES (?, ?, ?)",
+).run("Acme", now, now);
+db.prepare(
+  "INSERT INTO customers (name, created_at, updated_at) VALUES (?, ?, ?)",
+).run("Maya", now, now);
+db.prepare(
+  "INSERT INTO users (username, password_hash, role, is_active, created_at, updated_at) VALUES ('admin', 'hash', 'admin', 1, ?, ?)",
+).run(now, now);
+db.prepare(
+  "INSERT INTO shipments (shipment_date, supplier_id) VALUES (?, ?)",
+).run("2024-01-15", 1);
+db.prepare(
+  "INSERT INTO phone_models (shipment_id, model_name, unit_price, created_at) VALUES (1, ?, ?, ?)",
+).run("iPhone 14", 749, now);
+db.prepare(
+  "INSERT INTO orders (order_number, customer_id, created_at) VALUES (?, 1, ?)",
+).run("ORD-20240115-001", now);
+db.prepare(
+  "INSERT INTO inventory_items (phone_model_id, imei, received_at) VALUES (1, ?, ?)",
+).run("359123450100001", now);
+db.prepare(
+  "INSERT INTO invoices (order_id, invoice_number, total_units, grand_total, created_at) VALUES (1, 'INV-20240115-001', 1, 749, ?)",
+).run(now);
+db.prepare(
+  "INSERT INTO audit_logs (user_id, action, entity_type, entity_id, details, created_at) VALUES (1, 'login', 'auth', 1, '{}', ?)",
+).run(now);
+db.prepare(
+  "INSERT INTO order_items (order_id, phone_model_id, quantity, unit_price) VALUES (1, 1, 1, 749)",
+).run();
 
 const cases = [
-  ["future/garbage shipment date", "INSERT INTO shipments (shipment_date, supplier_name) VALUES ('15/01/2024', 'Acme')"],
-  ["empty supplier name", "INSERT INTO shipments (shipment_date, supplier_name) VALUES ('2024-01-15', '   ')"],
+  // Shipments
+  ["garbage shipment date", "INSERT INTO shipments (shipment_date, supplier_id) VALUES ('15/01/2024', 1)"],
+  ["shipment with unknown supplier", "INSERT INTO shipments (shipment_date, supplier_id) VALUES ('2024-01-15', 999)"],
+  ["deleting a supplier that has shipments", "DELETE FROM suppliers WHERE id = 1"],
+  // Suppliers & customers
+  ["empty supplier name", `INSERT INTO suppliers (name, created_at, updated_at) VALUES ('   ', '${now}', '${now}')`],
+  ["bad supplier email", `INSERT INTO suppliers (name, email, created_at, updated_at) VALUES ('X', 'not-an-email', '${now}', '${now}')`],
+  ["empty customer name", `INSERT INTO customers (name, created_at, updated_at) VALUES ('   ', '${now}', '${now}')`],
+  ["bad customer email", `INSERT INTO customers (name, email, created_at, updated_at) VALUES ('X', 'not-an-email', '${now}', '${now}')`],
+  ["deleting a customer that has orders", "DELETE FROM customers WHERE id = 1"],
+  // Users
+  ["invalid user role", `INSERT INTO users (username, password_hash, role, is_active, created_at, updated_at) VALUES ('bad', 'hash', 'owner', 1, '${now}', '${now}')`],
+  ["duplicate username", `INSERT INTO users (username, password_hash, role, is_active, created_at, updated_at) VALUES ('admin', 'hash', 'employee', 1, '${now}', '${now}')`],
+  ["empty username", `INSERT INTO users (username, password_hash, role, is_active, created_at, updated_at) VALUES ('  ', 'hash', 'employee', 1, '${now}', '${now}')`],
+  ["empty password hash", `INSERT INTO users (username, password_hash, role, is_active, created_at, updated_at) VALUES ('nohash', '', 'employee', 1, '${now}', '${now}')`],
+  // Phone models
   ["unit price of 0", `INSERT INTO phone_models (shipment_id, model_name, unit_price, created_at) VALUES (1, 'X', 0, '${now}')`],
   ["unit price above 10,000", `INSERT INTO phone_models (shipment_id, model_name, unit_price, created_at) VALUES (1, 'X', 10000.01, '${now}')`],
   ["empty model name", `INSERT INTO phone_models (shipment_id, model_name, unit_price, created_at) VALUES (1, '  ', 100, '${now}')`],
   ["101-char model name", `INSERT INTO phone_models (shipment_id, model_name, unit_price, created_at) VALUES (1, '${"x".repeat(101)}', 100, '${now}')`],
   ["model with unknown shipment", `INSERT INTO phone_models (shipment_id, model_name, unit_price, created_at) VALUES (999, 'X', 100, '${now}')`],
+  ["deleting a model that still has inventory", "DELETE FROM phone_models WHERE id = 1"],
+  // Inventory items
   ["14-digit IMEI", `INSERT INTO inventory_items (phone_model_id, imei, received_at) VALUES (1, '35912345010001', '${now}')`],
   ["16-digit IMEI", `INSERT INTO inventory_items (phone_model_id, imei, received_at) VALUES (1, '3591234501000011', '${now}')`],
   ["alphanumeric IMEI", `INSERT INTO inventory_items (phone_model_id, imei, received_at) VALUES (1, '35912345ABCDE01', '${now}')`],
   ["duplicate IMEI", `INSERT INTO inventory_items (phone_model_id, imei, received_at) VALUES (1, '359123450100001', '${now}')`],
   ["IMEI with unknown model", `INSERT INTO inventory_items (phone_model_id, imei, received_at) VALUES (999, '359123450199999', '${now}')`],
-  ["invalid order status", `INSERT INTO orders (order_number, customer_name, created_at, status) VALUES ('ORD-2', 'Maya', '${now}', 'shipped')`],
-  ["duplicate order number", `INSERT INTO orders (order_number, customer_name, created_at) VALUES ('ORD-20240115-001', 'Maya', '${now}')`],
-  ["empty customer name", `INSERT INTO orders (order_number, customer_name, created_at) VALUES ('ORD-3', ' ', '${now}')`],
-  ["sold IMEI without order", `UPDATE inventory_items SET status = 'sold' WHERE id = 1`],
-  ["zero quantity order item", `INSERT INTO order_items (order_id, phone_model_id, quantity, unit_price) VALUES (1, 1, 0, 749)`],
-  ["negative order item price", `INSERT INTO order_items (order_id, phone_model_id, quantity, unit_price) VALUES (1, 1, 1, -5)`],
-  ["order item with unknown order", `INSERT INTO order_items (order_id, phone_model_id, quantity, unit_price) VALUES (999, 1, 1, 749)`],
+  ["sold IMEI without order", "UPDATE inventory_items SET status = 'sold' WHERE id = 1"],
+  ["in-stock IMEI attached to an order", "UPDATE inventory_items SET order_id = 1 WHERE id = 1"],
+  // Orders & order items
+  ["invalid order status", `INSERT INTO orders (order_number, customer_id, created_at, status) VALUES ('ORD-2', 1, '${now}', 'shipped')`],
+  ["duplicate order number", `INSERT INTO orders (order_number, customer_id, created_at) VALUES ('ORD-20240115-001', 1, '${now}')`],
+  ["order with unknown customer", `INSERT INTO orders (order_number, customer_id, created_at) VALUES ('ORD-3', 999, '${now}')`],
+  ["zero quantity order item", "INSERT INTO order_items (order_id, phone_model_id, quantity, unit_price) VALUES (1, 1, 0, 749)"],
+  ["negative order item price", "INSERT INTO order_items (order_id, phone_model_id, quantity, unit_price) VALUES (1, 1, 1, -5)"],
+  ["order item with unknown order", "INSERT INTO order_items (order_id, phone_model_id, quantity, unit_price) VALUES (999, 1, 1, 749)"],
+  ["duplicate order item for the same model", "INSERT INTO order_items (order_id, phone_model_id, quantity, unit_price) VALUES (1, 1, 1, 749)"],
+  // Invoices
+  ["second invoice for the same order", `INSERT INTO invoices (order_id, invoice_number, total_units, grand_total, created_at) VALUES (1, 'INV-2', 1, 10, '${now}')`],
+  ["duplicate invoice number", `INSERT INTO invoices (order_id, invoice_number, total_units, grand_total, created_at) VALUES (2, 'INV-20240115-001', 1, 10, '${now}')`],
+  ["invoice with zero units", `INSERT INTO invoices (order_id, invoice_number, total_units, grand_total, created_at) VALUES (2, 'INV-3', 0, 10, '${now}')`],
+  ["invoice with negative total", `INSERT INTO invoices (order_id, invoice_number, total_units, grand_total, created_at) VALUES (2, 'INV-4', 1, -1, '${now}')`],
+  ["updating an invoice is blocked", "UPDATE invoices SET grand_total = 1 WHERE id = 1"],
+  ["deleting an invoice is blocked", "DELETE FROM invoices WHERE id = 1"],
+  // Audit logs
+  ["empty audit action", `INSERT INTO audit_logs (user_id, action, entity_type, created_at) VALUES (1, '  ', 'auth', '${now}')`],
+  ["updating an audit log is blocked", "UPDATE audit_logs SET action = 'tampered' WHERE id = 1"],
+  ["deleting an audit log is blocked", "DELETE FROM audit_logs WHERE id = 1"],
 ];
-
-// Add a valid order item, then check the unique index on (order_id, phone_model_id).
-db.prepare("INSERT INTO order_items (order_id, phone_model_id, quantity, unit_price) VALUES (1, 1, 1, 749)").run();
-cases.push([
-  "duplicate order item for the same model",
-  "INSERT INTO order_items (order_id, phone_model_id, quantity, unit_price) VALUES (1, 1, 1, 749)",
-]);
-cases.push([
-  "deleting a model that still has inventory",
-  "DELETE FROM phone_models WHERE id = 1",
-]);
 
 let failures = 0;
 

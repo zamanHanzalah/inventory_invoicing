@@ -1,6 +1,13 @@
 import { asc, eq } from "drizzle-orm";
 import { db } from "../db/client";
-import { inventoryItems, orderItems, orders, phoneModels } from "../db/schema";
+import {
+  customers,
+  inventoryItems,
+  invoices,
+  orderItems,
+  orders,
+  phoneModels,
+} from "../db/schema";
 import { AppError } from "./errors";
 
 export function round2(value: number): number {
@@ -10,9 +17,26 @@ export function round2(value: number): number {
 export type OrderDetail = NonNullable<ReturnType<typeof buildOrderDetail>>;
 export type InvoicePayload = ReturnType<typeof buildInvoicePayload>;
 
-/** Order + priced line items + the scanned IMEI units. */
+/** Order + customer record + priced line items + the scanned IMEI units. */
 export function buildOrderDetail(orderId: number) {
-  const order = db.select().from(orders).where(eq(orders.id, orderId)).get();
+  const order = db
+    .select({
+      id: orders.id,
+      orderNumber: orders.orderNumber,
+      customerId: orders.customerId,
+      createdAt: orders.createdAt,
+      status: orders.status,
+      customerName: customers.name,
+      customerContactPerson: customers.contactPerson,
+      customerPhone: customers.phone,
+      customerEmail: customers.email,
+      invoiceNumber: invoices.invoiceNumber,
+    })
+    .from(orders)
+    .innerJoin(customers, eq(customers.id, orders.customerId))
+    .leftJoin(invoices, eq(invoices.orderId, orders.id))
+    .where(eq(orders.id, orderId))
+    .get();
   if (!order) return null;
 
   const lineRows = db
@@ -55,17 +79,37 @@ export function buildOrderDetail(orderId: number) {
     lines.reduce((sum, line) => sum + line.quantity * line.unitPrice, 0),
   );
 
-  return { ...order, lines, units, totalUnits, grandTotal };
+  return {
+    ...order,
+    invoiceNumber: order.invoiceNumber ?? null,
+    lines,
+    units,
+    totalUnits,
+    grandTotal,
+  };
 }
 
 /**
  * Invoice = page 1 summary lines + page 2+ IMEI manifest groups.
  * The grand total is always recomputed from order_items and checked against the
- * sum of the line totals, so it can never drift from the stored quantities.
+ * stored immutable invoice record, so it can never drift from the quantities.
  */
 export function buildInvoicePayload(orderId: number) {
   const detail = buildOrderDetail(orderId);
   if (!detail) return null;
+
+  const invoice = db
+    .select()
+    .from(invoices)
+    .where(eq(invoices.orderId, orderId))
+    .get();
+  if (!invoice) {
+    throw new AppError(
+      500,
+      "INVOICE_MISSING",
+      "Invoice record is missing for this order.",
+    );
+  }
 
   const sumOfLineTotals = round2(
     detail.lines.reduce((sum, line) => sum + round2(line.quantity * line.unitPrice), 0),
@@ -84,6 +128,17 @@ export function buildInvoicePayload(orderId: number) {
       500,
       "INVOICE_ITEM_MISMATCH",
       "Invoice IMEI count does not match the invoiced quantities.",
+    );
+  }
+
+  if (
+    detail.totalUnits !== invoice.totalUnits ||
+    Math.abs(detail.grandTotal - invoice.grandTotal) > 0.005
+  ) {
+    throw new AppError(
+      500,
+      "INVOICE_TOTAL_MISMATCH",
+      "Stored invoice totals do not match the order.",
     );
   }
 
@@ -112,15 +167,27 @@ export function buildInvoicePayload(orderId: number) {
   });
 
   return {
+    invoice: {
+      id: invoice.id,
+      invoiceNumber: invoice.invoiceNumber,
+      createdAt: invoice.createdAt,
+      totalUnits: invoice.totalUnits,
+      grandTotal: invoice.grandTotal,
+      createdBy: invoice.createdBy,
+    },
+    invoiceNumber: invoice.invoiceNumber,
     order: {
       id: detail.id,
       orderNumber: detail.orderNumber,
+      customerId: detail.customerId,
       customerName: detail.customerName,
-      customerContact: detail.customerContact,
+      customerContactPerson: detail.customerContactPerson,
+      customerPhone: detail.customerPhone,
+      customerEmail: detail.customerEmail,
       createdAt: detail.createdAt,
       status: detail.status,
     },
-    invoiceDate: new Date().toISOString(),
+    invoiceDate: invoice.createdAt,
     lines: detail.lines,
     groups,
     totalUnits: detail.totalUnits,

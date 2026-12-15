@@ -1,7 +1,19 @@
 import type { BetterSQLite3Database } from "drizzle-orm/better-sqlite3";
-import { sql } from "drizzle-orm";
+import { and, eq, sql } from "drizzle-orm";
 import * as schema from "./schema";
-import { inventoryItems, orderItems, orders, phoneModels, shipments } from "./schema";
+import {
+  customers,
+  inventoryItems,
+  invoices,
+  orderItems,
+  orders,
+  phoneModels,
+  shipments,
+  suppliers,
+  users,
+} from "./schema";
+import { hashPassword } from "../auth/passwords";
+import { nextInvoiceNumber } from "./invoiceNumber";
 
 type Db = BetterSQLite3Database<typeof schema>;
 
@@ -20,8 +32,78 @@ function imeiSeries(prefix: string, start: number, count: number): string[] {
 }
 
 /**
+ * Seeds the default admin account (admin / admin, bcrypt-hashed) whenever the
+ * users table is empty. The UI shows a banner until the password is changed.
+ */
+export function seedAdminUser(db: Db): void {
+  const existing = db.select({ count: sql<number>`count(*)` }).from(users).get();
+  if (existing && Number(existing.count) > 0) return;
+
+  const nowIso = new Date().toISOString();
+  db.insert(users)
+    .values({
+      username: "admin",
+      passwordHash: hashPassword("admin"),
+      role: "admin",
+      isActive: true,
+      createdAt: nowIso,
+      updatedAt: nowIso,
+    })
+    .run();
+
+  console.log(
+    "[db] seeded default admin account (username: admin, password: admin) — change it after signing in.",
+  );
+}
+
+/**
+ * Orders that were invoiced before the invoices table existed get their
+ * immutable invoice record created on boot (idempotent).
+ */
+export function ensureMissingInvoices(db: Db): void {
+  const invoicedOrders = db
+    .select({ id: orders.id, createdAt: orders.createdAt })
+    .from(orders)
+    .leftJoin(invoices, eq(invoices.orderId, orders.id))
+    .where(and(eq(orders.status, "invoiced"), sql`${invoices.id} IS NULL`))
+    .all();
+
+  for (const order of invoicedOrders) {
+    const totals = db
+      .select({
+        units: sql<number>`coalesce(sum(${orderItems.quantity}), 0)`,
+        total: sql<number>`coalesce(sum(${orderItems.quantity} * ${orderItems.unitPrice}), 0)`,
+      })
+      .from(orderItems)
+      .where(eq(orderItems.orderId, order.id))
+      .get();
+
+    const totalUnits = Number(totals?.units ?? 0);
+    const grandTotal = Math.round(Number(totals?.total ?? 0) * 100) / 100;
+    if (totalUnits <= 0) continue;
+
+    const parsed = new Date(order.createdAt);
+    const date = Number.isNaN(parsed.getTime()) ? new Date() : parsed;
+
+    db.insert(invoices)
+      .values({
+        orderId: order.id,
+        invoiceNumber: nextInvoiceNumber(db, date),
+        totalUnits,
+        grandTotal,
+        createdAt: new Date().toISOString(),
+        createdBy: null,
+      })
+      .run();
+
+    console.log(`[db] created missing invoice record for legacy order #${order.id}`);
+  }
+}
+
+/**
  * Deterministic demo data, inserted only when the database has no shipments yet.
- * 1 shipment, 3 models, 12 IMEIs and one draft order holding 2 scanned IMEIs.
+ * 1 supplier, 2 customers, 1 shipment, 3 models, 12 IMEIs and one draft order
+ * holding 2 scanned IMEIs.
  */
 export function seedIfEmpty(db: Db): void {
   const existing = db.select({ count: sql<number>`count(*)` }).from(shipments).get();
@@ -50,11 +132,38 @@ export function seedIfEmpty(db: Db): void {
   ];
 
   db.transaction((tx) => {
+    const supplier = tx
+      .insert(suppliers)
+      .values({
+        name: "Shenzhen Ridge Telecom",
+        contactPerson: "Lena Zhou",
+        phone: "+86 755 5550 0142",
+        email: "orders@ridge-telecom.example",
+        createdAt: nowIso,
+        updatedAt: nowIso,
+      })
+      .returning()
+      .get();
+
+    const customer = tx
+      .insert(customers)
+      .values({
+        name: "Maya Okafor",
+        contactPerson: "Maya Okafor",
+        email: "maya@northline-mobile.example",
+        phone: "+44 20 7946 0958",
+        address: "14 Harbour Yard, London",
+        createdAt: nowIso,
+        updatedAt: nowIso,
+      })
+      .returning()
+      .get();
+
     const shipment = tx
       .insert(shipments)
       .values({
         shipmentDate: localIsoDate(shipmentDate),
-        supplierName: "Shenzhen Ridge Telecom",
+        supplierId: supplier.id,
         notes: "Demo shipment — 3 models, 12 units, EU spec.",
       })
       .returning()
@@ -91,8 +200,7 @@ export function seedIfEmpty(db: Db): void {
       .insert(orders)
       .values({
         orderNumber: `ORD-${today}-001`,
-        customerName: "Maya Okafor",
-        customerContact: "maya@northline-mobile.example",
+        customerId: customer.id,
         createdAt: nowIso,
         status: "draft",
       })

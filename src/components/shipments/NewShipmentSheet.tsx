@@ -7,6 +7,7 @@ import { toast } from "sonner";
 import { ApiError } from "@/lib/api";
 import { useCreateShipment } from "@/lib/queries";
 import { shipmentFormSchema, todayIsoDate, type ShipmentFormValues } from "@/lib/validation";
+import { SupplierPicker } from "@/components/parties/SupplierPicker";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
@@ -35,13 +36,17 @@ export function NewShipmentSheet() {
   const form = useForm<ShipmentFormValues>({
     resolver: zodResolver(shipmentFormSchema),
     mode: "onChange",
-    defaultValues: { shipmentDate: todayIsoDate(), supplierName: "", notes: "" },
+    defaultValues: { shipmentDate: todayIsoDate(), supplierId: undefined, notes: "" },
   });
 
   const handleOpenChange = (next: boolean) => {
     setOpen(next);
     if (next) {
-      form.reset({ shipmentDate: todayIsoDate(), supplierName: "", notes: "" });
+      form.reset({
+        shipmentDate: todayIsoDate(),
+        supplierId: undefined,
+        notes: "",
+      });
     }
   };
 
@@ -49,7 +54,7 @@ export function NewShipmentSheet() {
     try {
       const created = await createShipment.mutateAsync({
         shipmentDate: values.shipmentDate,
-        supplierName: values.supplierName,
+        supplierId: values.supplierId,
         notes: values.notes?.trim() ? values.notes.trim() : undefined,
       });
       toast.success("Shipment created — add models and scan IMEIs.");
@@ -57,11 +62,12 @@ export function NewShipmentSheet() {
       navigate(`/shipments/${created.id}`);
     } catch (error) {
       if (error instanceof ApiError) {
-        if (error.fields || error.field) {
-          const entries = error.fields
-            ? Object.entries(error.fields)
-            : [[error.field as string, error.message] as [string, string]];
-          for (const [field, message] of entries) {
+        if (error.field) {
+          form.setError(error.field as keyof ShipmentFormValues, {
+            message: error.message,
+          });
+        } else if (error.fields) {
+          for (const [field, message] of Object.entries(error.fields)) {
             form.setError(field as keyof ShipmentFormValues, { message });
           }
           toast.error(error.message);
@@ -90,7 +96,8 @@ export function NewShipmentSheet() {
             New shipment
           </SheetTitle>
           <SheetDescription>
-            Record who delivered the stock. You'll add phone models and IMEIs next.
+            Pick the supplier who delivered the stock. You'll add phone models and
+            IMEIs next.
           </SheetDescription>
         </SheetHeader>
 
@@ -121,18 +128,23 @@ export function NewShipmentSheet() {
 
             <FormField
               control={form.control}
-              name="supplierName"
+              name="supplierId"
               render={({ field }) => (
                 <FormItem>
-                  <FormLabel className="eyebrow">Supplier name</FormLabel>
-                  <FormControl>
-                    <Input
-                      placeholder="e.g. Shenzhen Ridge Telecom"
-                      autoComplete="off"
-                      className="h-12 rounded-2xl border-border bg-card px-4"
-                      {...field}
-                    />
-                  </FormControl>
+                  <FormLabel htmlFor="shipment-supplier" className="eyebrow">
+                    Supplier
+                  </FormLabel>
+                  <SupplierPicker
+                    id="shipment-supplier"
+                    value={field.value ?? null}
+                    onChange={(value) => field.onChange(value ?? undefined)}
+                    allowCreate
+                    invalid={Boolean(form.formState.errors.supplierId)}
+                  />
+                  <p className="mt-1.5 text-[13px] text-muted-foreground">
+                    Search by name, or add a new supplier without leaving this
+                    sheet.
+                  </p>
                   <FormMessage className="field-error" />
                 </FormItem>
               )}

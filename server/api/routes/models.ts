@@ -1,11 +1,12 @@
 import { Router } from "express";
-import { asc, eq, sql } from "drizzle-orm";
+import { asc, desc, eq, sql, type AnyColumn, type SQL } from "drizzle-orm";
 import { db } from "../../db/client";
 import {
   inventoryItems,
   orderItems,
   phoneModels,
   shipments,
+  suppliers,
 } from "../../db/schema";
 import {
   MESSAGES,
@@ -13,9 +14,30 @@ import {
   normalizeImei,
   phoneModelInputSchema,
 } from "../../../src/lib/validation";
-import { AppError, badRequest, conflict, notFound, parseBody, parseId } from "../errors";
+import {
+  AppError,
+  badRequest,
+  conflict,
+  notFound,
+  parseBody,
+  parseId,
+} from "../errors";
+import { logAudit } from "../audit";
+import { currentUser, requireAuth, requireManager } from "../middleware/auth";
+import {
+  combine,
+  offsetOf,
+  paged,
+  parseListQuery,
+  positiveIntParam,
+  resolveSort,
+  textMatch,
+} from "../query";
 
 export const modelsRouter = Router();
+
+// Any signed-in user can read the sanitized catalogue; writes are manager-only.
+modelsRouter.use("/models", requireAuth);
 
 type IntakeResult = {
   input: string;
@@ -24,38 +46,81 @@ type IntakeResult = {
   message?: string;
 };
 
-/** Catalogue list used by the inventory filters. */
-modelsRouter.get("/models", (_req, res) => {
-  const rows = db
-    .select({
-      id: phoneModels.id,
-      modelName: phoneModels.modelName,
-      unitPrice: phoneModels.unitPrice,
-      shipmentId: phoneModels.shipmentId,
-      supplierName: shipments.supplierName,
-      shipmentDate: shipments.shipmentDate,
-      total: sql<number>`count(${inventoryItems.id})`,
-      inStock: sql<number>`coalesce(sum(case when ${inventoryItems.status} = 'in_stock' then 1 else 0 end), 0)`,
-      sold: sql<number>`coalesce(sum(case when ${inventoryItems.status} = 'sold' then 1 else 0 end), 0)`,
-    })
+const modelListSelect = {
+  id: phoneModels.id,
+  modelName: phoneModels.modelName,
+  unitPrice: phoneModels.unitPrice,
+  shipmentId: phoneModels.shipmentId,
+  supplierId: shipments.supplierId,
+  supplierName: suppliers.name,
+  shipmentDate: shipments.shipmentDate,
+  createdAt: phoneModels.createdAt,
+  total: sql<number>`(select count(*) from inventory_items ii where ii.phone_model_id = ${phoneModels.id})`,
+  inStock: sql<number>`(select count(*) from inventory_items ii where ii.phone_model_id = ${phoneModels.id} and ii.status = 'in_stock')`,
+  sold: sql<number>`(select count(*) from inventory_items ii where ii.phone_model_id = ${phoneModels.id} and ii.status = 'sold')`,
+};
+
+/** Catalogue list: search, filter, sort and paginate. */
+modelsRouter.get("/models", (req, res) => {
+  const actor = currentUser(req);
+  const isManager = actor.role === "admin" || actor.role === "manager";
+  const list = parseListQuery(req);
+  const shipmentId = positiveIntParam(req.query.shipmentId);
+  const supplierId = positiveIntParam(req.query.supplierId);
+
+  const filters = combine([
+    textMatch(list.q, [phoneModels.modelName]),
+    shipmentId ? eq(phoneModels.shipmentId, shipmentId) : undefined,
+    supplierId ? eq(shipments.supplierId, supplierId) : undefined,
+  ]);
+
+  const sortColumns: Record<string, SQL | AnyColumn> = {
+    modelName: phoneModels.modelName,
+    unitPrice: phoneModels.unitPrice,
+    createdAt: phoneModels.createdAt,
+    shipmentDate: shipments.shipmentDate,
+    inStock: sql`(select count(*) from inventory_items ii where ii.phone_model_id = ${phoneModels.id} and ii.status = 'in_stock')`,
+    sold: sql`(select count(*) from inventory_items ii where ii.phone_model_id = ${phoneModels.id} and ii.status = 'sold')`,
+  };
+  const sort = resolveSort(sortColumns, req, "modelName", "asc");
+
+  const totalRow = db
+    .select({ count: sql<number>`count(*)` })
     .from(phoneModels)
     .innerJoin(shipments, eq(shipments.id, phoneModels.shipmentId))
-    .leftJoin(inventoryItems, eq(inventoryItems.phoneModelId, phoneModels.id))
-    .groupBy(phoneModels.id)
-    .orderBy(asc(phoneModels.modelName), asc(phoneModels.id))
+    .where(filters)
+    .get();
+
+  const rows = db
+    .select(modelListSelect)
+    .from(phoneModels)
+    .innerJoin(shipments, eq(shipments.id, phoneModels.shipmentId))
+    .innerJoin(suppliers, eq(suppliers.id, shipments.supplierId))
+    .where(filters)
+    .orderBy(
+      sort.dir === "asc" ? asc(sort.column) : desc(sort.column),
+      asc(phoneModels.id),
+    )
+    .limit(list.pageSize)
+    .offset(offsetOf(list))
     .all();
 
-  res.json(
-    rows.map((row) => ({
-      ...row,
-      total: Number(row.total),
-      inStock: Number(row.inStock),
-      sold: Number(row.sold),
-    })),
-  );
+  const items = rows.map((row) => ({
+    ...row,
+    // Employees get the catalogue needed for inventory filters without
+    // supplier/shipment sourcing details.
+    supplierName: isManager ? row.supplierName : null,
+    supplierId: isManager ? row.supplierId : null,
+    total: Number(row.total),
+    inStock: Number(row.inStock),
+    sold: Number(row.sold),
+  }));
+
+  res.json(paged(items, Number(totalRow?.count ?? 0), list));
 });
 
-modelsRouter.post("/shipments/:id/models", (req, res) => {
+modelsRouter.post("/shipments/:id/models", requireAuth, requireManager, (req, res) => {
+  const actor = currentUser(req);
   const shipmentId = parseId(req.params.id, "shipment id");
   const input = parseBody(phoneModelInputSchema, req.body);
 
@@ -77,14 +142,27 @@ modelsRouter.post("/shipments/:id/models", (req, res) => {
     .returning()
     .get();
 
+  logAudit({
+    userId: actor.id,
+    action: "model.create",
+    entityType: "phone_model",
+    entityId: created.id,
+    details: {
+      shipmentId,
+      modelName: created.modelName,
+      unitPrice: created.unitPrice,
+    },
+  });
+
   res.status(201).json({ ...created, total: 0, inStock: 0, sold: 0, imeis: [] });
 });
 
-modelsRouter.delete("/models/:id", (req, res) => {
+modelsRouter.delete("/models/:id", requireAuth, requireManager, (req, res) => {
+  const actor = currentUser(req);
   const id = parseId(req.params.id, "model id");
 
   const model = db
-    .select({ id: phoneModels.id })
+    .select({ id: phoneModels.id, modelName: phoneModels.modelName })
     .from(phoneModels)
     .where(eq(phoneModels.id, id))
     .get();
@@ -117,10 +195,17 @@ modelsRouter.delete("/models/:id", (req, res) => {
   }
 
   db.delete(phoneModels).where(eq(phoneModels.id, id)).run();
+  logAudit({
+    userId: actor.id,
+    action: "model.delete",
+    entityType: "phone_model",
+    entityId: id,
+    details: { modelName: model.modelName },
+  });
   res.json({ ok: true });
 });
 
-modelsRouter.get("/models/:id/imeis", (req, res) => {
+modelsRouter.get("/models/:id/imeis", requireAuth, requireManager, (req, res) => {
   const id = parseId(req.params.id, "model id");
 
   const model = db
@@ -148,7 +233,8 @@ modelsRouter.get("/models/:id/imeis", (req, res) => {
 });
 
 /** IMEI intake: accepts { imei } or { imeis: [...] }. */
-modelsRouter.post("/models/:id/imeis", (req, res) => {
+modelsRouter.post("/models/:id/imeis", requireAuth, requireManager, (req, res) => {
+  const actor = currentUser(req);
   const id = parseId(req.params.id, "model id");
   const body = (req.body ?? {}) as { imei?: unknown; imeis?: unknown };
 
@@ -235,15 +321,40 @@ modelsRouter.post("/models/:id/imeis", (req, res) => {
     return out;
   });
 
-  if (single && !results[0].ok) {
+  const addedImeis = results.filter((entry) => entry.ok).map((entry) => entry.imei);
+  const added = addedImeis.length;
+
+  if (added > 0) {
+    logAudit({
+      userId: actor.id,
+      action: "inventory.intake",
+      entityType: "phone_model",
+      entityId: id,
+      details: {
+        modelId: id,
+        modelName: model.modelName,
+        added,
+        rejected: results.length - added,
+        imeis: addedImeis.slice(0, 50),
+      },
+    });
+  }
+
+  if (single && results[0] && !results[0].ok) {
     const message = results[0].message ?? MESSAGES.imeiFormat;
+    logAudit({
+      userId: actor.id,
+      action: "inventory.intake_rejected",
+      entityType: "phone_model",
+      entityId: id,
+      details: { modelId: id, input: rawList[0], message },
+    });
     if (message === MESSAGES.imeiDuplicate) {
       throw conflict(message, "IMEI_DUPLICATE", "imei");
     }
     throw new AppError(400, "IMEI_INVALID", message, { field: "imei" });
   }
 
-  const added = results.filter((entry) => entry.ok).length;
   res.status(added > 0 ? 201 : 200).json({
     added,
     rejected: results.length - added,

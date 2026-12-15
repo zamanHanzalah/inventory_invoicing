@@ -27,6 +27,7 @@ export async function apiFetch<T>(
   init: RequestInit = {},
 ): Promise<T> {
   const response = await fetch(`/api${path}`, {
+    credentials: "same-origin",
     ...init,
     headers: {
       "Content-Type": "application/json",
@@ -51,6 +52,12 @@ export async function apiFetch<T>(
         code: "REQUEST_FAILED",
         message: `Request failed with status ${response.status}.`,
       } as ApiErrorPayload);
+
+    // A 401 outside the auth endpoints means the session expired or was revoked.
+    if (response.status === 401 && !path.startsWith("/auth/")) {
+      window.dispatchEvent(new Event("auth:unauthorized"));
+    }
+
     throw new ApiError(response.status, payload);
   }
 

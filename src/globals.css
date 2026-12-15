@@ -55,11 +55,14 @@
 
   html {
     -webkit-text-size-adjust: 100%;
+    font-size: 16px;
   }
 
   body {
     @apply bg-background text-foreground font-sans antialiased;
     background-image: none;
+    font-size: 1rem;
+    line-height: 1.5;
   }
 
   ::selection {
@@ -69,13 +72,14 @@
   /* Native date inputs inherit our type + rounded field look */
   input[type="date"] {
     font-family: theme("fontFamily.mono");
+    font-variant-numeric: tabular-nums;
     letter-spacing: 0.02em;
   }
 }
 
 @layer components {
   .eyebrow {
-    @apply font-mono text-[11px] font-medium uppercase tracking-[0.16em] text-muted-foreground;
+    @apply font-mono text-[12px] font-medium uppercase tracking-[0.12em] text-muted-foreground;
   }
 
   .panel {
@@ -83,11 +87,44 @@
   }
 
   .field-error {
-    @apply mt-1.5 text-[13px] font-medium text-destructive;
+    @apply mt-1.5 text-[14px] font-medium text-destructive;
   }
 
   .input-mono {
-    @apply font-mono tracking-[0.06em];
+    @apply font-mono tracking-[0.04em] tabular-nums;
+  }
+
+  /* Spacious, readable data tables used across list screens */
+  .data-table {
+    @apply w-full border-collapse text-left text-[15px] leading-relaxed;
+  }
+
+  .data-table thead tr {
+    @apply border-b border-border/80 bg-secondary/40;
+  }
+
+  .data-table th {
+    @apply px-4 py-3 font-mono text-[11px] font-medium uppercase tracking-[0.12em] text-muted-foreground;
+  }
+
+  .data-table td {
+    @apply px-4 py-3.5 align-middle;
+  }
+
+  .data-table tbody tr {
+    @apply border-b border-border/60 last:border-0 hover:bg-secondary/25;
+  }
+
+  .data-table .num {
+    @apply text-right font-mono tabular-nums;
+  }
+
+  .no-scrollbar {
+    scrollbar-width: none;
+  }
+
+  .no-scrollbar::-webkit-scrollbar {
+    display: none;
   }
 }
 

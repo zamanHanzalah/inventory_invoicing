@@ -7,6 +7,7 @@ import { z } from "zod";
 
 export const MAX_UNIT_PRICE = 10000;
 export const MAX_IMEI_BATCH = 200;
+export const MIN_PASSWORD_LENGTH = 8;
 
 export const IMEI_ERROR = "IMEI must be exactly 15 digits, numeric only.";
 
@@ -22,6 +23,7 @@ export const MESSAGES = {
   orderLocked:
     "This order has been invoiced and is locked. No further IMEIs can be added or removed.",
   orderNumberTaken: "Order number is already in use.",
+  invalidCredentials: "Invalid username or password.",
 } as const;
 
 /** Today's date as a local YYYY-MM-DD string (no UTC drift). */
@@ -42,6 +44,142 @@ export function isValidImei(raw: string): boolean {
   return /^\d{15}$/.test(clean);
 }
 
+/* ------------------------------------------------------------------ roles */
+
+export const USER_ROLES = ["admin", "manager", "employee"] as const;
+export type UserRole = (typeof USER_ROLES)[number];
+
+export const roleSchema = z.enum(USER_ROLES, {
+  errorMap: () => ({ message: "Select a valid role." }),
+});
+
+/* ------------------------------------------------------------- auth forms */
+
+export const loginFormSchema = z.object({
+  username: z.string().trim().min(1, "Username is required."),
+  password: z.string().min(1, "Password is required."),
+});
+export type LoginFormValues = z.infer<typeof loginFormSchema>;
+
+export const loginInputSchema = loginFormSchema;
+
+export const passwordSchema = z
+  .string()
+  .min(MIN_PASSWORD_LENGTH, `Password must be at least ${MIN_PASSWORD_LENGTH} characters.`)
+  .max(72, "Password must be 72 characters or fewer.");
+
+export const changePasswordFormSchema = z
+  .object({
+    currentPassword: z.string().min(1, "Current password is required."),
+    newPassword: passwordSchema,
+    confirmPassword: z.string().min(1, "Confirm the new password."),
+  })
+  .refine((values) => values.newPassword === values.confirmPassword, {
+    message: "Passwords do not match.",
+    path: ["confirmPassword"],
+  });
+export type ChangePasswordFormValues = z.infer<typeof changePasswordFormSchema>;
+
+export const changePasswordInputSchema = z.object({
+  currentPassword: z.string().min(1, "Current password is required."),
+  newPassword: passwordSchema,
+});
+
+/* ------------------------------------------------------ customers & suppliers */
+
+const optionalEmailSchema = z
+  .string()
+  .trim()
+  .max(160, "Email must be 160 characters or fewer.")
+  .refine(
+    (value) => value === "" || /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(value),
+    "Enter a valid email address.",
+  )
+  .optional();
+
+export const partyFormSchema = z.object({
+  name: z
+    .string()
+    .trim()
+    .min(1, "Name is required.")
+    .max(120, "Name must be 120 characters or fewer."),
+  contactPerson: z
+    .string()
+    .trim()
+    .max(120, "Contact person must be 120 characters or fewer.")
+    .optional(),
+  phone: z
+    .string()
+    .trim()
+    .max(40, "Phone must be 40 characters or fewer.")
+    .optional(),
+  email: optionalEmailSchema,
+  address: z
+    .string()
+    .trim()
+    .max(300, "Address must be 300 characters or fewer.")
+    .optional(),
+  notes: z
+    .string()
+    .trim()
+    .max(1000, "Notes must be 1000 characters or fewer.")
+    .optional(),
+});
+export type PartyFormValues = z.infer<typeof partyFormSchema>;
+
+export const customerFormSchema = partyFormSchema;
+export const supplierFormSchema = partyFormSchema;
+export const customerInputSchema = partyFormSchema;
+export const supplierInputSchema = partyFormSchema;
+
+/* ------------------------------------------------------------- users (admin) */
+
+export const usernameSchema = z
+  .string()
+  .trim()
+  .min(3, "Username must be at least 3 characters.")
+  .max(32, "Username must be 32 characters or fewer.")
+  .regex(
+    /^[a-zA-Z0-9._-]+$/,
+    "Use letters, numbers, dots, dashes or underscores only.",
+  );
+
+export const userCreateFormSchema = z.object({
+  username: usernameSchema,
+  password: passwordSchema,
+  role: roleSchema,
+});
+export type UserCreateFormValues = z.infer<typeof userCreateFormSchema>;
+export const userCreateInputSchema = userCreateFormSchema;
+
+export const userEditFormSchema = z.object({
+  role: roleSchema,
+  isActive: z.boolean(),
+  password: z
+    .string()
+    .optional()
+    .refine(
+      (value) => !value || value.length >= MIN_PASSWORD_LENGTH,
+      `Password must be at least ${MIN_PASSWORD_LENGTH} characters.`,
+    )
+    .refine(
+      (value) => !value || value.length <= 72,
+      "Password must be 72 characters or fewer.",
+    ),
+});
+export type UserEditFormValues = z.infer<typeof userEditFormSchema>;
+
+export const userUpdateInputSchema = z.object({
+  role: roleSchema.optional(),
+  isActive: z.boolean().optional(),
+});
+
+export const userPasswordInputSchema = z.object({
+  password: passwordSchema,
+});
+
+/* --------------------------------------------------------------- shipments */
+
 export const isoDateSchema = z
   .string({ required_error: "Shipment date is required." })
   .trim()
@@ -52,13 +190,17 @@ export const isoDateSchema = z
     "Shipment date cannot be in the future.",
   );
 
+export const supplierIdSchema = z
+  .number({
+    required_error: "Select a supplier.",
+    invalid_type_error: "Select a supplier.",
+  })
+  .int("Select a supplier.")
+  .positive("Select a supplier.");
+
 export const shipmentFormSchema = z.object({
   shipmentDate: isoDateSchema,
-  supplierName: z
-    .string()
-    .trim()
-    .min(1, "Supplier name is required.")
-    .max(120, "Supplier name must be 120 characters or fewer."),
+  supplierId: supplierIdSchema,
   notes: z
     .string()
     .trim()
@@ -66,12 +208,9 @@ export const shipmentFormSchema = z.object({
     .optional(),
 });
 export type ShipmentFormValues = z.infer<typeof shipmentFormSchema>;
+export const shipmentInputSchema = shipmentFormSchema;
 
-export const supplierNameSchema = z
-  .string()
-  .trim()
-  .min(1, "Supplier name is required.")
-  .max(120, "Supplier name must be 120 characters or fewer.");
+/* ------------------------------------------------------------- phone models */
 
 export const modelNameSchema = z
   .string()
@@ -112,6 +251,8 @@ export const phoneModelInputSchema = z.object({
   unitPrice: unitPriceSchema,
 });
 
+/* ------------------------------------------------------------------ orders */
+
 export const orderNumberSchema = z
   .string()
   .trim()
@@ -123,29 +264,21 @@ export const orderNumberSchema = z
   )
   .transform((value) => value.toUpperCase());
 
-export const customerNameSchema = z
-  .string()
-  .trim()
-  .min(1, "Customer name is required.")
-  .max(120, "Customer name must be 120 characters or fewer.");
-
-export const customerContactSchema = z
-  .string()
-  .trim()
-  .max(120, "Contact must be 120 characters or fewer.");
+export const customerIdSchema = z
+  .number({
+    required_error: "Select a customer.",
+    invalid_type_error: "Select a customer.",
+  })
+  .int("Select a customer.")
+  .positive("Select a customer.");
 
 export const orderFormSchema = z.object({
   orderNumber: orderNumberSchema,
-  customerName: customerNameSchema,
-  customerContact: customerContactSchema.optional(),
+  customerId: customerIdSchema,
 });
 export type OrderFormValues = z.infer<typeof orderFormSchema>;
 
-export const createOrderInputSchema = z.object({
-  orderNumber: orderNumberSchema,
-  customerName: customerNameSchema,
-  customerContact: customerContactSchema.optional().nullable(),
-});
+export const createOrderInputSchema = orderFormSchema;
 
 export const scanImeiInputSchema = z.object({
   imei: z.string().trim().min(1, IMEI_ERROR),
@@ -158,5 +291,10 @@ export const imeiBatchSchema = z.object({
     .max(MAX_IMEI_BATCH, `Add at most ${MAX_IMEI_BATCH} IMEIs at a time.`),
 });
 
+export const scanBatchInputSchema = imeiBatchSchema;
+
 /** Required by the spec: invoice requires status 'packed' and at least one item. */
 export const PACKABLE_STATUSES = ["draft", "packed"] as const;
+
+export const ORDER_STATUSES = ["draft", "packed", "invoiced"] as const;
+export const INVENTORY_STATUSES = ["in_stock", "sold"] as const;

@@ -1,45 +1,65 @@
 import { Router } from "express";
-import { and, desc, eq, like, or, sql, type SQL } from "drizzle-orm";
+import { asc, desc, eq, sql, type AnyColumn, type SQL } from "drizzle-orm";
 import { db } from "../../db/client";
-import { inventoryItems, orders, phoneModels, shipments } from "../../db/schema";
+import {
+  inventoryItems,
+  orders,
+  phoneModels,
+  shipments,
+  suppliers,
+} from "../../db/schema";
+import { requireAuth } from "../middleware/auth";
+import {
+  combine,
+  dateRangeFilter,
+  firstString,
+  offsetOf,
+  paged,
+  parseListQuery,
+  positiveIntParam,
+  resolveSort,
+  textMatch,
+} from "../query";
+import { currentUser } from "../middleware/auth";
 
 export const inventoryRouter = Router();
 
-inventoryRouter.get("/inventory", (req, res) => {
-  const q = typeof req.query.q === "string" ? req.query.q.trim() : "";
-  const status = typeof req.query.status === "string" ? req.query.status : "";
-  const modelIdRaw = typeof req.query.modelId === "string" ? req.query.modelId : "";
+inventoryRouter.get("/inventory", requireAuth, (req, res) => {
+  const actor = currentUser(req);
+  const isManager = actor.role === "admin" || actor.role === "manager";
+  const list = parseListQuery(req);
+  const statusRaw = firstString(req.query.status).trim();
+  const modelId = positiveIntParam(req.query.modelId);
+  const shipmentId = positiveIntParam(req.query.shipmentId);
 
-  const page = Math.max(1, Number(req.query.page) || 1);
-  const pageSize = Math.min(100, Math.max(5, Number(req.query.pageSize) || 25));
+  const filters = combine([
+    textMatch(list.q, [inventoryItems.imei, phoneModels.modelName]),
+    statusRaw === "in_stock" || statusRaw === "sold"
+      ? eq(inventoryItems.status, statusRaw)
+      : undefined,
+    modelId ? eq(inventoryItems.phoneModelId, modelId) : undefined,
+    shipmentId ? eq(phoneModels.shipmentId, shipmentId) : undefined,
+    dateRangeFilter(inventoryItems.receivedAt, list),
+  ]);
 
-  const filters: SQL[] = [];
-  if (q) {
-    const pattern = `%${q}%`;
-    const textMatch = or(
-      like(inventoryItems.imei, pattern),
-      like(phoneModels.modelName, pattern),
-    );
-    if (textMatch) filters.push(textMatch);
-  }
-  if (status === "in_stock" || status === "sold") {
-    filters.push(eq(inventoryItems.status, status));
-  }
-  const modelId = Number(modelIdRaw);
-  if (modelIdRaw && Number.isInteger(modelId) && modelId > 0) {
-    filters.push(eq(inventoryItems.phoneModelId, modelId));
-  }
-
-  const where = filters.length > 0 ? and(...filters) : undefined;
+  const sortColumns: Record<string, SQL | AnyColumn> = {
+    receivedAt: inventoryItems.receivedAt,
+    imei: inventoryItems.imei,
+    modelName: phoneModels.modelName,
+    status: inventoryItems.status,
+    unitPrice: phoneModels.unitPrice,
+    soldAt: inventoryItems.soldAt,
+  };
+  const sort = resolveSort(sortColumns, req, "receivedAt", "desc");
 
   const totalRow = db
     .select({ count: sql<number>`count(*)` })
     .from(inventoryItems)
     .innerJoin(phoneModels, eq(phoneModels.id, inventoryItems.phoneModelId))
-    .where(where)
+    .where(filters)
     .get();
 
-  const items = db
+  const rows = db
     .select({
       id: inventoryItems.id,
       imei: inventoryItems.imei,
@@ -50,19 +70,29 @@ inventoryRouter.get("/inventory", (req, res) => {
       phoneModelId: inventoryItems.phoneModelId,
       modelName: phoneModels.modelName,
       unitPrice: phoneModels.unitPrice,
-      supplierName: shipments.supplierName,
+      shipmentId: phoneModels.shipmentId,
+      supplierName: suppliers.name,
       shipmentDate: shipments.shipmentDate,
       orderNumber: orders.orderNumber,
     })
     .from(inventoryItems)
     .innerJoin(phoneModels, eq(phoneModels.id, inventoryItems.phoneModelId))
     .innerJoin(shipments, eq(shipments.id, phoneModels.shipmentId))
+    .innerJoin(suppliers, eq(suppliers.id, shipments.supplierId))
     .leftJoin(orders, eq(orders.id, inventoryItems.orderId))
-    .where(where)
-    .orderBy(desc(inventoryItems.receivedAt), desc(inventoryItems.id))
-    .limit(pageSize)
-    .offset((page - 1) * pageSize)
+    .where(filters)
+    .orderBy(
+      sort.dir === "asc" ? asc(sort.column) : desc(sort.column),
+      desc(inventoryItems.id),
+    )
+    .limit(list.pageSize)
+    .offset(offsetOf(list))
     .all();
+
+  const items = rows.map((row) => ({
+    ...row,
+    supplierName: isManager ? row.supplierName : null,
+  }));
 
   const counts = db
     .select({
@@ -72,14 +102,30 @@ inventoryRouter.get("/inventory", (req, res) => {
     .from(inventoryItems)
     .get();
 
+  // Lightweight shipment filter options (id + label pieces, no supplier info
+  // for employees since the shipments API is admin/manager-only).
+  const shipmentOptions = db
+    .selectDistinct({
+      id: shipments.id,
+      shipmentDate: shipments.shipmentDate,
+      supplierName: suppliers.name,
+    })
+    .from(shipments)
+    .innerJoin(phoneModels, eq(phoneModels.shipmentId, shipments.id))
+    .innerJoin(suppliers, eq(suppliers.id, shipments.supplierId))
+    .orderBy(desc(shipments.shipmentDate), desc(shipments.id))
+    .all();
+
   res.json({
-    items,
-    total: Number(totalRow?.count ?? 0),
-    page,
-    pageSize,
+    ...paged(items, Number(totalRow?.count ?? 0), list),
     counts: {
       inStock: Number(counts?.inStock ?? 0),
       sold: Number(counts?.sold ?? 0),
     },
+    shipments: shipmentOptions.map((option) => ({
+      id: option.id,
+      shipmentDate: option.shipmentDate,
+      supplierName: isManager ? option.supplierName : null,
+    })),
   });
 });

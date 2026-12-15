@@ -106,7 +106,17 @@ export default function OrderPacking() {
         description={
           <>
             <span className="font-medium text-foreground">{order.customerName}</span>
-            {order.customerContact ? ` · ${order.customerContact}` : ""}
+            {[
+              order.customerContactPerson &&
+              order.customerContactPerson !== order.customerName
+                ? order.customerContactPerson
+                : null,
+              order.customerPhone,
+              order.customerEmail,
+            ]
+              .filter(Boolean)
+              .map((detail) => ` · ${detail}`)
+              .join("")}
           </>
         }
         actions={<StatusChip status={order.status} />}
@@ -123,8 +133,10 @@ export default function OrderPacking() {
                 This order has been invoiced
               </p>
               <p className="mt-0.5 text-[13px] leading-relaxed text-muted-foreground">
-                It is locked — no IMEIs can be added or removed. The invoice is
-                ready to print.
+                It is locked — no IMEIs can be added or removed.
+                {order.invoiceNumber
+                  ? ` Invoice ${order.invoiceNumber} is ready to print.`
+                  : " The invoice is ready to print."}
               </p>
             </div>
           </div>

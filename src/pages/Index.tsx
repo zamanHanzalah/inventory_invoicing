@@ -2,6 +2,7 @@ import { Link } from "react-router-dom";
 import {
   ArrowRight,
   Boxes,
+  ClipboardList,
   FileCheck2,
   PackageCheck,
   Receipt,
@@ -12,6 +13,7 @@ import { PageHeader } from "@/components/PageHeader";
 import { StatCard } from "@/components/StatCard";
 import { StatusChip } from "@/components/StatusChip";
 import { Skeleton } from "@/components/ui/skeleton";
+import { useAuth } from "@/lib/auth";
 import { useOrders, useShipments, useStats } from "@/lib/queries";
 import {
   formatCount,
@@ -22,25 +24,38 @@ import {
 } from "@/lib/format";
 
 export default function Index() {
+  const { canManage } = useAuth();
   const { data: stats, isLoading: statsLoading } = useStats();
-  const { data: orders, isLoading: ordersLoading } = useOrders();
-  const { data: shipments, isLoading: shipmentsLoading } = useShipments();
+  const { data: orders, isLoading: ordersLoading } = useOrders({
+    page: 1,
+    pageSize: 4,
+    sortBy: "createdAt",
+    sortDir: "desc",
+  });
+  const { data: shipments, isLoading: shipmentsLoading } = useShipments(
+    { page: 1, pageSize: 4, sortBy: "shipmentDate", sortDir: "desc" },
+    canManage,
+  );
 
-  const recentOrders = (orders ?? []).slice(0, 4);
-  const recentShipments = (shipments ?? []).slice(0, 4);
+  const recentOrders = orders?.items ?? [];
+  const recentShipments = shipments?.items ?? [];
   const openOrders = stats ? stats.orders.draft + stats.orders.packed : 0;
 
   const steps = [
-    {
-      number: "01",
-      title: "Receive",
-      description: "Log a shipment, add phone models, scan every IMEI.",
-      meta: stats
-        ? `${stats.shipments} ${plural(stats.shipments, "shipment")}`
-        : "—",
-      to: "/shipments",
-      icon: Truck,
-    },
+    ...(canManage
+      ? [
+          {
+            number: "01",
+            title: "Receive",
+            description: "Log a shipment, add phone models, scan every IMEI.",
+            meta: stats
+              ? `${stats.shipments ?? 0} ${plural(stats.shipments ?? 0, "shipment")}`
+              : "—",
+            to: "/shipments",
+            icon: Truck,
+          },
+        ]
+      : []),
     {
       number: "02",
       title: "Pack",
@@ -66,7 +81,11 @@ export default function Index() {
       <PageHeader
         eyebrow="Overview"
         title="Stock, orders and invoices"
-        description="Three steps from pallet to invoice: receive the shipment, pack the order by IMEI, then invoice it. Everything is stored locally in SQLite."
+        description={
+          canManage
+            ? "Three steps from pallet to invoice: receive the shipment, pack the order by IMEI, then invoice it. Everything is stored locally in SQLite."
+            : "Your packing workspace: scan IMEIs into customer orders, mark them packed and generate invoices."
+        }
       />
 
       {/* Bin cards */}
@@ -93,12 +112,21 @@ export default function Index() {
               icon={ScanLine}
               tone="amber"
             />
-            <StatCard
-              label="Invoiced value"
-              value={formatMoney(stats.invoicedValue)}
-              hint={`${stats.orders.invoiced} invoiced ${plural(stats.orders.invoiced, "order")}`}
-              icon={Receipt}
-            />
+            {canManage ? (
+              <StatCard
+                label="Invoiced value"
+                value={formatMoney(stats.invoicedValue ?? 0)}
+                hint={`${stats.orders.invoiced} invoiced ${plural(stats.orders.invoiced, "order")}`}
+                icon={Receipt}
+              />
+            ) : (
+              <StatCard
+                label="Open orders"
+                value={formatCount(openOrders)}
+                hint="Draft and packed orders to finish"
+                icon={ClipboardList}
+              />
+            )}
           </>
         )}
       </div>
@@ -126,7 +154,7 @@ export default function Index() {
                 <h2 className="mt-4 font-display text-xl font-semibold tracking-tight">
                   {step.title}
                 </h2>
-                <p className="mt-1.5 flex-1 text-[13px] leading-relaxed text-muted-foreground">
+                <p className="mt-1.5 flex-1 text-[15px] leading-relaxed text-muted-foreground">
                   {step.description}
                 </p>
                 <p className="mt-4 flex items-center gap-1.5 font-mono text-[11px] uppercase tracking-[0.12em] text-primary">
@@ -140,13 +168,17 @@ export default function Index() {
       </section>
 
       {/* Recents */}
-      <div className="mt-8 grid gap-6 md:grid-cols-2">
+      <div
+        className={
+          canManage ? "mt-8 grid gap-6 md:grid-cols-2" : "mt-8 max-w-2xl"
+        }
+      >
         <section>
           <div className="mb-3 flex items-center justify-between">
             <p className="eyebrow">Recent orders</p>
             <Link
               to="/orders"
-              className="text-[13px] font-medium text-primary hover:underline underline-offset-4"
+              className="text-[14px] font-medium text-primary underline-offset-4 hover:underline"
             >
               All orders
             </Link>
@@ -159,7 +191,7 @@ export default function Index() {
               ))}
             </div>
           ) : recentOrders.length === 0 ? (
-            <p className="rounded-2xl border border-dashed border-border bg-card/60 px-4 py-6 text-sm text-muted-foreground">
+            <p className="rounded-2xl border border-dashed border-border bg-card/60 px-4 py-6 text-[15px] text-muted-foreground">
               No orders yet — create one from the Orders tab.
             </p>
           ) : (
@@ -175,16 +207,16 @@ export default function Index() {
                     className="flex items-center justify-between gap-3 rounded-2xl border border-border/80 bg-card px-4 py-3 transition-all hover:border-primary/30 hover:shadow-[0_18px_36px_-30px_hsl(173_45%_20%)]"
                   >
                     <div className="min-w-0">
-                      <p className="truncate font-mono text-[13px] font-semibold tracking-[0.06em]">
+                      <p className="truncate font-mono text-[14px] font-semibold tracking-[0.06em]">
                         {order.orderNumber}
                       </p>
-                      <p className="mt-0.5 truncate text-[13px] text-muted-foreground">
+                      <p className="mt-0.5 truncate text-[14px] text-muted-foreground">
                         {order.customerName} · {order.itemCount}{" "}
                         {plural(order.itemCount, "unit")}
                       </p>
                     </div>
                     <div className="flex shrink-0 items-center gap-2.5">
-                      <span className="hidden font-mono text-[13px] font-medium sm:block">
+                      <span className="hidden font-mono text-[14px] font-medium tabular-nums sm:block">
                         {formatMoney(order.total)}
                       </span>
                       <StatusChip status={order.status} />
@@ -196,56 +228,58 @@ export default function Index() {
           )}
         </section>
 
-        <section>
-          <div className="mb-3 flex items-center justify-between">
-            <p className="eyebrow">Recent shipments</p>
-            <Link
-              to="/shipments"
-              className="text-[13px] font-medium text-primary hover:underline underline-offset-4"
-            >
-              All shipments
-            </Link>
-          </div>
-
-          {shipmentsLoading ? (
-            <div className="space-y-2.5">
-              {[0, 1, 2].map((index) => (
-                <Skeleton key={index} className="h-[74px] rounded-2xl" />
-              ))}
+        {canManage ? (
+          <section>
+            <div className="mb-3 flex items-center justify-between">
+              <p className="eyebrow">Recent shipments</p>
+              <Link
+                to="/shipments"
+                className="text-[14px] font-medium text-primary underline-offset-4 hover:underline"
+              >
+                All shipments
+              </Link>
             </div>
-          ) : recentShipments.length === 0 ? (
-            <p className="rounded-2xl border border-dashed border-border bg-card/60 px-4 py-6 text-sm text-muted-foreground">
-              No shipments yet — log your first delivery from the Shipments tab.
-            </p>
-          ) : (
-            <ul className="space-y-2.5">
-              {recentShipments.map((shipment) => (
-                <li key={shipment.id}>
-                  <Link
-                    to={`/shipments/${shipment.id}`}
-                    className="flex items-center justify-between gap-3 rounded-2xl border border-border/80 bg-card px-4 py-3 transition-all hover:border-primary/30 hover:shadow-[0_18px_36px_-30px_hsl(173_45%_20%)]"
-                  >
-                    <div className="min-w-0">
-                      <p className="truncate font-display text-[15px] font-semibold tracking-tight">
-                        {shipment.supplierName}
-                      </p>
-                      <p className="mt-0.5 truncate font-mono text-[11px] uppercase tracking-[0.1em] text-muted-foreground">
-                        {shipmentLabel(shipment.id)} ·{" "}
-                        {formatDateOnly(shipment.shipmentDate)}
-                      </p>
-                    </div>
-                    <div className="shrink-0 text-right">
-                      <p className="font-mono text-lg font-semibold leading-none">
-                        {shipment.totalUnits}
-                      </p>
-                      <p className="eyebrow mt-1">Units</p>
-                    </div>
-                  </Link>
-                </li>
-              ))}
-            </ul>
-          )}
-        </section>
+
+            {shipmentsLoading ? (
+              <div className="space-y-2.5">
+                {[0, 1, 2].map((index) => (
+                  <Skeleton key={index} className="h-[74px] rounded-2xl" />
+                ))}
+              </div>
+            ) : recentShipments.length === 0 ? (
+              <p className="rounded-2xl border border-dashed border-border bg-card/60 px-4 py-6 text-[15px] text-muted-foreground">
+                No shipments yet — log your first delivery from the Shipments tab.
+              </p>
+            ) : (
+              <ul className="space-y-2.5">
+                {recentShipments.map((shipment) => (
+                  <li key={shipment.id}>
+                    <Link
+                      to={`/shipments/${shipment.id}`}
+                      className="flex items-center justify-between gap-3 rounded-2xl border border-border/80 bg-card px-4 py-3 transition-all hover:border-primary/30 hover:shadow-[0_18px_36px_-30px_hsl(173_45%_20%)]"
+                    >
+                      <div className="min-w-0">
+                        <p className="truncate font-display text-[16px] font-semibold tracking-tight">
+                          {shipment.supplierName}
+                        </p>
+                        <p className="mt-0.5 truncate font-mono text-[11px] uppercase tracking-[0.1em] text-muted-foreground">
+                          {shipmentLabel(shipment.id)} ·{" "}
+                          {formatDateOnly(shipment.shipmentDate)}
+                        </p>
+                      </div>
+                      <div className="shrink-0 text-right">
+                        <p className="font-mono text-lg font-semibold leading-none tabular-nums">
+                          {shipment.totalUnits}
+                        </p>
+                        <p className="eyebrow mt-1">Units</p>
+                      </div>
+                    </Link>
+                  </li>
+                ))}
+              </ul>
+            )}
+          </section>
+        ) : null}
       </div>
     </div>
   );

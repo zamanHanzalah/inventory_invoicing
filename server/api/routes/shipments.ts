@@ -1,58 +1,146 @@
 import { Router } from "express";
 import { asc, desc, eq, sql } from "drizzle-orm";
 import { db } from "../../db/client";
-import { inventoryItems, phoneModels, shipments } from "../../db/schema";
-import { MESSAGES, shipmentFormSchema } from "../../../src/lib/validation";
-import { notFound, parseBody, parseId } from "../errors";
+import {
+  inventoryItems,
+  phoneModels,
+  shipments,
+  suppliers,
+} from "../../db/schema";
+import {
+  MESSAGES,
+  shipmentFormSchema,
+} from "../../../src/lib/validation";
+import { badRequest, notFound, parseBody, parseId } from "../errors";
+import { logAudit } from "../audit";
+import { currentUser, requireAuth, requireManager } from "../middleware/auth";
+import {
+  combine,
+  dateRangeFilter,
+  offsetOf,
+  paged,
+  parseListQuery,
+  positiveIntParam,
+  resolveSort,
+  textMatch,
+} from "../query";
 
 export const shipmentsRouter = Router();
 
-shipmentsRouter.get("/shipments", (_req, res) => {
-  const rows = db
-    .select({
-      id: shipments.id,
+// Shipments are admin/manager only.
+shipmentsRouter.use("/shipments", requireAuth, requireManager);
+
+const shipmentListSelect = {
+  id: shipments.id,
+  shipmentDate: shipments.shipmentDate,
+  supplierId: shipments.supplierId,
+  supplierName: suppliers.name,
+  notes: shipments.notes,
+  modelCount: sql<number>`(select count(*) from phone_models pm where pm.shipment_id = ${shipments.id})`,
+  totalUnits: sql<number>`(select count(*) from inventory_items ii inner join phone_models pm on pm.id = ii.phone_model_id where pm.shipment_id = ${shipments.id})`,
+  inStock: sql<number>`(select count(*) from inventory_items ii inner join phone_models pm on pm.id = ii.phone_model_id where pm.shipment_id = ${shipments.id} and ii.status = 'in_stock')`,
+  sold: sql<number>`(select count(*) from inventory_items ii inner join phone_models pm on pm.id = ii.phone_model_id where pm.shipment_id = ${shipments.id} and ii.status = 'sold')`,
+};
+
+function mapShipmentRow<T extends Record<string, unknown>>(row: T) {
+  return {
+    ...row,
+    modelCount: Number(row.modelCount ?? 0),
+    totalUnits: Number(row.totalUnits ?? 0),
+    inStock: Number(row.inStock ?? 0),
+    sold: Number(row.sold ?? 0),
+  };
+}
+
+shipmentsRouter.get("/shipments", (req, res) => {
+  const list = parseListQuery(req);
+  const supplierId = positiveIntParam(req.query.supplierId);
+
+  const filters = combine([
+    textMatch(list.q, [suppliers.name, shipments.notes, shipments.shipmentDate]),
+    supplierId ? eq(shipments.supplierId, supplierId) : undefined,
+    dateRangeFilter(shipments.shipmentDate, list),
+  ]);
+
+  const sort = resolveSort(
+    {
       shipmentDate: shipments.shipmentDate,
-      supplierName: shipments.supplierName,
-      notes: shipments.notes,
-      modelCount: sql<number>`count(distinct ${phoneModels.id})`,
-      totalUnits: sql<number>`count(${inventoryItems.id})`,
-      inStock: sql<number>`coalesce(sum(case when ${inventoryItems.status} = 'in_stock' then 1 else 0 end), 0)`,
-      sold: sql<number>`coalesce(sum(case when ${inventoryItems.status} = 'sold' then 1 else 0 end), 0)`,
-    })
+      supplier: suppliers.name,
+      id: shipments.id,
+    },
+    req,
+    "shipmentDate",
+    "desc",
+  );
+
+  const totalRow = db
+    .select({ count: sql<number>`count(*)` })
     .from(shipments)
-    .leftJoin(phoneModels, eq(phoneModels.shipmentId, shipments.id))
-    .leftJoin(inventoryItems, eq(inventoryItems.phoneModelId, phoneModels.id))
-    .groupBy(shipments.id)
-    .orderBy(desc(shipments.shipmentDate), desc(shipments.id))
+    .innerJoin(suppliers, eq(suppliers.id, shipments.supplierId))
+    .where(filters)
+    .get();
+
+  const rows = db
+    .select(shipmentListSelect)
+    .from(shipments)
+    .innerJoin(suppliers, eq(suppliers.id, shipments.supplierId))
+    .where(filters)
+    .orderBy(
+      sort.dir === "asc" ? asc(sort.column) : desc(sort.column),
+      desc(shipments.id),
+    )
+    .limit(list.pageSize)
+    .offset(offsetOf(list))
     .all();
 
   res.json(
-    rows.map((row) => ({
-      ...row,
-      modelCount: Number(row.modelCount),
-      totalUnits: Number(row.totalUnits),
-      inStock: Number(row.inStock),
-      sold: Number(row.sold),
-    })),
+    paged(
+      rows.map((row) => mapShipmentRow(row)),
+      Number(totalRow?.count ?? 0),
+      list,
+    ),
   );
 });
 
 shipmentsRouter.post("/shipments", (req, res) => {
+  const actor = currentUser(req);
   const input = parseBody(shipmentFormSchema, req.body);
   const notes = input.notes && input.notes.length > 0 ? input.notes : null;
+
+  const supplier = db
+    .select({ id: suppliers.id, name: suppliers.name })
+    .from(suppliers)
+    .where(eq(suppliers.id, input.supplierId))
+    .get();
+  if (!supplier) {
+    throw badRequest("Select an existing supplier.", "supplierId");
+  }
 
   const created = db
     .insert(shipments)
     .values({
       shipmentDate: input.shipmentDate,
-      supplierName: input.supplierName,
+      supplierId: supplier.id,
       notes,
     })
     .returning()
     .get();
 
+  logAudit({
+    userId: actor.id,
+    action: "shipment.create",
+    entityType: "shipment",
+    entityId: created.id,
+    details: {
+      shipmentDate: created.shipmentDate,
+      supplierId: supplier.id,
+      supplierName: supplier.name,
+    },
+  });
+
   res.status(201).json({
     ...created,
+    supplierName: supplier.name,
     modelCount: 0,
     totalUnits: 0,
     inStock: 0,
@@ -63,7 +151,21 @@ shipmentsRouter.post("/shipments", (req, res) => {
 shipmentsRouter.get("/shipments/:id", (req, res) => {
   const id = parseId(req.params.id, "shipment id");
 
-  const shipment = db.select().from(shipments).where(eq(shipments.id, id)).get();
+  const shipment = db
+    .select({
+      id: shipments.id,
+      shipmentDate: shipments.shipmentDate,
+      supplierId: shipments.supplierId,
+      supplierName: suppliers.name,
+      supplierContactPerson: suppliers.contactPerson,
+      supplierPhone: suppliers.phone,
+      supplierEmail: suppliers.email,
+      notes: shipments.notes,
+    })
+    .from(shipments)
+    .innerJoin(suppliers, eq(suppliers.id, shipments.supplierId))
+    .where(eq(shipments.id, id))
+    .get();
   if (!shipment) throw notFound(MESSAGES.shipmentNotFound, "SHIPMENT_NOT_FOUND");
 
   const models = db

@@ -25,7 +25,7 @@ export function InvoiceSheet({ invoice }: { invoice: InvoicePayload }) {
     <SheetFrame
       footer={
         <div className="flex items-center justify-between gap-3">
-          <span>Ledger · phone inventory &amp; invoicing</span>
+          <span>Ledger · {invoice.invoiceNumber}</span>
           <span>Page 1 · summary</span>
         </div>
       }
@@ -52,8 +52,11 @@ export function InvoiceSheet({ invoice }: { invoice: InvoicePayload }) {
           <p className="font-display text-3xl font-semibold leading-none tracking-tight">
             INVOICE
           </p>
-          <p className="mt-1.5 font-mono text-[13px] font-medium tracking-[0.08em]">
-            {invoice.order.orderNumber}
+          <p className="mt-2 font-mono text-[15px] font-semibold tracking-[0.06em]">
+            {invoice.invoiceNumber}
+          </p>
+          <p className="mt-1 font-mono text-[11px] uppercase tracking-[0.12em] text-[hsl(170_10%_45%)]">
+            Order {invoice.order.orderNumber}
           </p>
         </div>
       </header>
@@ -67,14 +70,29 @@ export function InvoiceSheet({ invoice }: { invoice: InvoicePayload }) {
           <p className="mt-1 font-display text-lg font-semibold leading-snug tracking-tight">
             {invoice.order.customerName}
           </p>
-          {invoice.order.customerContact ? (
+          {invoice.order.customerContactPerson &&
+          invoice.order.customerContactPerson !== invoice.order.customerName ? (
             <p className="mt-0.5 text-[13px] text-[hsl(170_10%_38%)]">
-              {invoice.order.customerContact}
+              {invoice.order.customerContactPerson}
+            </p>
+          ) : null}
+          {[invoice.order.customerEmail, invoice.order.customerPhone]
+            .filter(Boolean)
+            .some(Boolean) ? (
+            <p className="mt-0.5 text-[13px] text-[hsl(170_10%_38%)]">
+              {[invoice.order.customerEmail, invoice.order.customerPhone]
+                .filter(Boolean)
+                .join(" · ")}
             </p>
           ) : null}
         </div>
 
         <dl className="grid grid-cols-2 gap-x-4 gap-y-2 text-[13px] sm:justify-items-end sm:text-right">
+          <dt className="font-mono text-[10px] uppercase tracking-[0.16em] text-[hsl(170_10%_45%)]">
+            Invoice no.
+          </dt>
+          <dd className="font-mono font-semibold">{invoice.invoiceNumber}</dd>
+
           <dt className="font-mono text-[10px] uppercase tracking-[0.16em] text-[hsl(170_10%_45%)]">
             Invoice date
           </dt>

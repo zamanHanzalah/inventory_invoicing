@@ -66,8 +66,9 @@ export default function Invoice() {
           </Button>
 
           <div className="flex items-center gap-3">
-            <span className="hidden font-mono text-[11px] uppercase tracking-[0.12em] text-muted-foreground sm:block">
-              {totalPages} pages · {invoice.totalUnits} units
+            <span className="hidden font-mono text-[12px] uppercase tracking-[0.1em] text-muted-foreground sm:block">
+              {invoice.invoiceNumber} · {totalPages} pages · {invoice.totalUnits}{" "}
+              units
             </span>
             <Button
               type="button"
