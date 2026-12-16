@@ -1,6 +1,8 @@
 import { Router } from "express";
 import { z } from "zod";
-import { sqlite } from "../../db/client";
+import { eq } from "drizzle-orm";
+import { db, sqlite } from "../../db/client";
+import { users } from "../../db/schema";
 import {
   CLEAR_DATA_CONFIRMATION,
   MESSAGES,
@@ -14,6 +16,7 @@ import {
 import { logAudit, logPermissionDenied } from "../audit";
 import { currentUser, requireAdmin, requireAuth } from "../middleware/auth";
 import { firstString, parseListQuery } from "../query";
+import { verifyPassword } from "../../auth/passwords";
 
 export const databaseRouter = Router();
 
@@ -128,7 +131,11 @@ const clearSchema = z.object({
   table: z.string().trim().optional(),
   preset: z.string().trim().optional(),
   confirmation: z.string().optional(),
+  password: z.string().optional(),
 });
+
+let lastClearAt = 0;
+const CLEAR_COOLDOWN_MS = 2000;
 
 function quoteIdent(name: string): string {
   return `"${name.replace(/"/g, '""')}"`;
@@ -490,6 +497,32 @@ databaseRouter.post("/admin/database/clear", (req, res) => {
     throw badRequest(MESSAGES.databaseConfirmation, "confirmation");
   }
 
+  // Destructive clears require the admin to re-enter their password, so a
+  // hijacked session cookie alone cannot wipe operational data.
+  const password = (input.password ?? "").trim();
+  if (!password) {
+    throw badRequest(MESSAGES.databasePasswordRequired, "password");
+  }
+  const actorRow = db.select().from(users).where(eq(users.id, actor.id)).get();
+  if (!actorRow || !verifyPassword(password, actorRow.passwordHash)) {
+    logPermissionDenied(req, {
+      entityType: "database",
+      entityId: null,
+      details: { reason: "clear_password_mismatch", target: input.target },
+    });
+    throw badRequest("That password is incorrect.", "password");
+  }
+
+  const nowMs = Date.now();
+  if (nowMs - lastClearAt < CLEAR_COOLDOWN_MS) {
+    throw new AppError(
+      429,
+      "RATE_LIMITED",
+      "Please wait a moment before running another clear.",
+    );
+  }
+  lastClearAt = nowMs;
+
   let result: ClearOperationResult;
   let auditAction = "database.clear";
   let details: Record<string, unknown> = { target: input.target };
@@ -547,7 +580,7 @@ databaseRouter.post("/admin/database/clear", (req, res) => {
     action: auditAction,
     entityType: "database",
     entityId: null,
-    details,
+    details: { ...details, ip: req.ip ?? "unknown" },
   });
 
   res.json({

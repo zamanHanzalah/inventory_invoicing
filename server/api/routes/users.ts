@@ -1,16 +1,22 @@
-import { Router } from "express";
+import { Router, type Request } from "express";
 import { and, asc, desc, eq, sql } from "drizzle-orm";
 import { db } from "../../db/client";
 import { users } from "../../db/schema";
 import {
+  MESSAGES,
   USER_ROLES,
   userCreateInputSchema,
   userPasswordInputSchema,
   userUpdateInputSchema,
 } from "../../../src/lib/validation";
-import { badRequest, conflict, notFound, parseBody, parseId } from "../errors";
-import { logAudit } from "../audit";
-import { currentUser, requireAuth, requireManager } from "../middleware/auth";
+import { AppError, badRequest, conflict, notFound, parseBody, parseId } from "../errors";
+import { logAudit, logPermissionDenied } from "../audit";
+import {
+  currentUser,
+  getActor,
+  requireAuth,
+  requireManager,
+} from "../middleware/auth";
 import {
   combine,
   firstString,
@@ -25,6 +31,21 @@ import { hashPassword } from "../../auth/passwords";
 export const usersRouter = Router();
 
 usersRouter.use("/users", requireAuth, requireManager);
+
+/**
+ * Admin accounts are strictly admin-managed: a manager can never create,
+ * promote, edit, delete or reset the password of an admin. Denials are audited.
+ */
+function assertCanManageAdminAccounts(req: Request, reason: string): void {
+  const actor = getActor(req);
+  if (actor?.role === "admin") return;
+  logPermissionDenied(req, {
+    entityType: "user",
+    entityId: null,
+    details: { reason },
+  });
+  throw new AppError(403, "FORBIDDEN", MESSAGES.adminActionForbidden);
+}
 
 function safeUser(user: {
   id: number;
@@ -101,6 +122,9 @@ usersRouter.get("/users", (req, res) => {
 usersRouter.post("/users", (req, res) => {
   const actor = currentUser(req);
   const input = parseBody(userCreateInputSchema, req.body);
+  if (input.role === "admin") {
+    assertCanManageAdminAccounts(req, "create_admin");
+  }
   const username = input.username.trim();
 
   const existing = db
@@ -145,6 +169,14 @@ usersRouter.patch("/users/:id", (req, res) => {
   const input = parseBody(userUpdateInputSchema, req.body);
   const nextRole = input.role ?? target.role;
   const nextActive = input.isActive ?? target.isActive;
+
+  // Non-admins may not touch an existing admin row, nor promote anyone to admin.
+  if (target.role === "admin" && actor.role !== "admin") {
+    assertCanManageAdminAccounts(req, "modify_admin");
+  }
+  if (nextRole === "admin" && target.role !== "admin") {
+    assertCanManageAdminAccounts(req, "promote_to_admin");
+  }
 
   if (!nextActive && target.id === actor.id) {
     throw badRequest("You cannot deactivate your own account.", "isActive");
@@ -204,6 +236,17 @@ usersRouter.post("/users/:id/password", (req, res) => {
   const target = db.select().from(users).where(eq(users.id, id)).get();
   if (!target) throw notFound("User not found.", "USER_NOT_FOUND");
 
+  // Resetting an admin's password is admin-only (prevents admin takeover).
+  if (target.role === "admin" && actor.role !== "admin") {
+    assertCanManageAdminAccounts(req, "reset_admin_password");
+  }
+  if (target.id === actor.id) {
+    throw badRequest(
+      "Use the change-password screen to change your own password.",
+      "password",
+    );
+  }
+
   const input = parseBody(userPasswordInputSchema, req.body);
   db.update(users)
     .set({ passwordHash: hashPassword(input.password), updatedAt: new Date().toISOString() })
@@ -215,7 +258,7 @@ usersRouter.post("/users/:id/password", (req, res) => {
     action: "user.password_reset",
     entityType: "user",
     entityId: id,
-    details: { username: target.username },
+    details: { username: target.username, role: target.role },
   });
   res.json({ ok: true });
 });

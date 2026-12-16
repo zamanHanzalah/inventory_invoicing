@@ -59,17 +59,17 @@ export function logPermissionDenied(
   } = {},
 ): void {
   const user = (req as Request & { user?: AuthedUser }).user;
+  // Store only the normalized route path — never the query string, which can
+  // carry user-controlled values into the searchable audit trail.
+  const routePath = req.path || "/";
   logAudit({
     userId: user?.id ?? null,
     action: "permission_denied",
     entityType: options.entityType ?? "endpoint",
-    entityId:
-      options.entityId === undefined
-        ? `${req.method} ${req.originalUrl}`
-        : options.entityId,
+    entityId: options.entityId === undefined ? null : options.entityId,
     details: {
       method: req.method,
-      path: req.originalUrl,
+      path: routePath,
       role: user?.role ?? null,
       ...(options.details ?? {}),
     },

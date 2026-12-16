@@ -51,6 +51,7 @@ import {
   userEditFormSchema,
   type UserCreateFormValues,
   type UserEditFormValues,
+  type UserRole,
 } from "@/lib/validation";
 import { useDebouncedValue } from "@/hooks/useDebouncedValue";
 import { formatDateTimeWithTime } from "@/lib/format";
@@ -78,13 +79,27 @@ function applyApiError(
   }
 }
 
+/** Admins can grant the admin role and manage admin accounts; managers cannot. */
+function roleOptionsForRole(role: string | undefined): Array<{ value: UserRole; label: string }> {
+  const options: Array<{ value: UserRole; label: string }> = [
+    { value: "employee", label: "Employee" },
+    { value: "manager", label: "Manager" },
+  ];
+  // Keep an existing admin value selectable for admins so the form stays valid.
+  if (role === "admin") options.push({ value: "admin", label: "Admin" });
+  return options;
+}
+
 function CreateUserDialog({
   open,
   onOpenChange,
+  currentRole,
 }: {
   open: boolean;
   onOpenChange: (open: boolean) => void;
+  currentRole: string | undefined;
 }) {
+  const isAdmin = currentRole === "admin";
   const createUser = useCreateUser();
   const [formError, setFormError] = useState<string | null>(null);
 
@@ -192,12 +207,13 @@ function CreateUserDialog({
                     <select className={filterControlClass} {...field}>
                       <option value="employee">Employee</option>
                       <option value="manager">Manager</option>
-                      <option value="admin">Admin</option>
+                      {isAdmin ? <option value="admin">Admin</option> : null}
                     </select>
                   </FormControl>
                   <p className="mt-1.5 text-[13px] text-muted-foreground">
                     Employees can pack orders and generate invoices. Managers
                     and admins manage the whole workspace.
+                    {!isAdmin ? " Only an admin can grant the Admin role." : null}
                   </p>
                   <FormMessage className="field-error" />
                 </FormItem>
@@ -249,11 +265,13 @@ function EditUserDialog({
   open,
   onOpenChange,
   currentUserId,
+  currentRole,
 }: {
   target: UserRow | null;
   open: boolean;
   onOpenChange: (open: boolean) => void;
   currentUserId: number | undefined;
+  currentRole: string | undefined;
 }) {
   const updateUser = useUpdateUser();
   const resetPassword = useResetUserPassword();
@@ -261,6 +279,9 @@ function EditUserDialog({
   const [pending, setPending] = useState(false);
 
   const isSelf = Boolean(target && currentUserId === target.id);
+  const isAdmin = currentRole === "admin";
+  // Managers cannot edit an admin account at all (enforced by the API too).
+  const isLockedAdmin = Boolean(target && target.role === "admin" && !isAdmin);
 
   const form = useForm<UserEditFormValues>({
     resolver: zodResolver(userEditFormSchema),
@@ -323,7 +344,9 @@ function EditUserDialog({
             {target?.username ?? "Edit user"}
           </DialogTitle>
           <DialogDescription className="text-[15px]">
-            Change the role, deactivate the account or set a new password.
+            {isLockedAdmin
+              ? "Only an admin can change an admin account."
+              : "Change the role, deactivate the account or set a new password."}
           </DialogDescription>
         </DialogHeader>
 
@@ -342,12 +365,16 @@ function EditUserDialog({
                   <FormControl>
                     <select
                       className={filterControlClass}
-                      disabled={isSelf}
+                      disabled={isSelf || isLockedAdmin}
                       {...field}
                     >
-                      <option value="employee">Employee</option>
-                      <option value="manager">Manager</option>
-                      <option value="admin">Admin</option>
+                      {roleOptionsForRole(
+                        isAdmin ? target?.role : isSelf ? target?.role : field.value,
+                      ).map((option) => (
+                        <option key={option.value} value={option.value}>
+                          {option.label}
+                        </option>
+                      ))}
                     </select>
                   </FormControl>
                   {isSelf ? (
@@ -379,7 +406,7 @@ function EditUserDialog({
                     <Switch
                       checked={field.value}
                       onCheckedChange={field.onChange}
-                      disabled={isSelf}
+                      disabled={isSelf || isLockedAdmin}
                     />
                   </FormControl>
                 </FormItem>
@@ -399,12 +426,15 @@ function EditUserDialog({
                       type="password"
                       autoComplete="new-password"
                       placeholder="Leave blank to keep current password"
+                      disabled={isLockedAdmin || isSelf}
                       className="h-12 rounded-2xl border-border bg-card px-4 text-[15px]"
                       {...field}
                     />
                   </FormControl>
                   <p className="mt-1.5 text-[13px] text-muted-foreground">
-                    New passwords need at least 8 characters.
+                    {isSelf
+                      ? "Change your own password from the change-password screen."
+                      : "New passwords need at least 8 characters."}
                   </p>
                   <FormMessage className="field-error" />
                 </FormItem>
@@ -431,7 +461,7 @@ function EditUserDialog({
               </Button>
               <Button
                 type="submit"
-                disabled={!form.formState.isValid || pending}
+                disabled={!form.formState.isValid || pending || isLockedAdmin}
                 className="h-12 rounded-2xl px-5"
               >
                 {pending ? (
@@ -682,7 +712,11 @@ export default function Users() {
         </>
       )}
 
-      <CreateUserDialog open={createOpen} onOpenChange={setCreateOpen} />
+      <CreateUserDialog
+        open={createOpen}
+        onOpenChange={setCreateOpen}
+        currentRole={currentUser?.role}
+      />
       <EditUserDialog
         target={editing}
         open={Boolean(editing)}
@@ -690,6 +724,7 @@ export default function Users() {
           if (!open) setEditing(null);
         }}
         currentUserId={currentUser?.id}
+        currentRole={currentUser?.role}
       />
     </div>
   );

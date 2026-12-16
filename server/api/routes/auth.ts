@@ -13,6 +13,7 @@ import { hashPassword, verifyPassword } from "../../auth/passwords";
 import {
   clearSessionCookie,
   createSessionToken,
+  isSecureRequest,
   setSessionCookie,
 } from "../../auth/session";
 import {
@@ -23,11 +24,56 @@ import {
 
 export const authRouter = Router();
 
+/** Per-account lockout: a single account is locked regardless of source IP. */
 const MAX_ATTEMPTS = 5;
+/**
+ * Per-IP backstop: much looser than the account limit so a shared office IP
+ * (or a device behind one NAT) is never locked out by a few bad passwords,
+ * while password spraying across many usernames is still throttled.
+ */
+const MAX_IP_ATTEMPTS = 20;
 const WINDOW_MS = 15 * 60 * 1000;
+const MAX_TRACKED_KEYS = 10_000;
 
 type Attempt = { count: number; resetAt: number };
+/**
+ * Failure counters keyed separately by username and by source IP, so a single
+ * account is locked out regardless of how many IPs an attacker rotates, and a
+ * single IP cannot be used to spray many usernames.
+ */
 const attempts = new Map<string, Attempt>();
+const lastPruneAt = { value: 0 };
+
+function pruneExpired(nowMs: number, force = false): void {
+  if (!force && nowMs - lastPruneAt.value < 60_000 && attempts.size < MAX_TRACKED_KEYS) {
+    return;
+  }
+  lastPruneAt.value = nowMs;
+  for (const [key, entry] of attempts) {
+    if (entry.resetAt <= nowMs) attempts.delete(key);
+  }
+  // Hard cap so the map can never grow without bound.
+  while (attempts.size > MAX_TRACKED_KEYS) {
+    const oldest = attempts.keys().next();
+    if (oldest.done) break;
+    attempts.delete(oldest.value);
+  }
+}
+
+function isLimited(key: string, limit: number, nowMs: number): boolean {
+  const entry = attempts.get(key);
+  return Boolean(entry && entry.resetAt > nowMs && entry.count >= limit);
+}
+
+function recordFailure(key: string, nowMs: number): void {
+  const entry = attempts.get(key);
+  const fresh = !entry || entry.resetAt <= nowMs;
+  attempts.set(key, {
+    count: fresh ? 1 : entry.count + 1,
+    resetAt: fresh ? nowMs + WINDOW_MS : entry.resetAt,
+  });
+  pruneExpired(nowMs);
+}
 
 // Used to keep response timing similar when the username does not exist.
 const DUMMY_HASH = hashPassword("ledger-timing-dummy-password");
@@ -51,11 +97,13 @@ authRouter.post("/auth/login", (req, res) => {
   const input = parseBody(loginInputSchema, req.body);
   const username = input.username.trim();
   const ip = req.ip ?? "unknown";
-  const key = `${ip}|${username.toLowerCase()}`;
+  const userKey = `user:${username.toLowerCase()}`;
+  const ipKey = `ip:${ip}`;
   const nowMs = Date.now();
 
-  const entry = attempts.get(key);
-  if (entry && entry.resetAt > nowMs && entry.count >= MAX_ATTEMPTS) {
+  pruneExpired(nowMs);
+
+  if (isLimited(userKey, MAX_ATTEMPTS, nowMs) || isLimited(ipKey, MAX_IP_ATTEMPTS, nowMs)) {
     logAudit({
       action: "login_rate_limited",
       entityType: "auth",
@@ -76,11 +124,8 @@ authRouter.post("/auth/login", (req, res) => {
   );
 
   if (!user || !passwordOk || !user.isActive) {
-    const fresh = !entry || entry.resetAt <= nowMs;
-    attempts.set(key, {
-      count: fresh ? 1 : entry.count + 1,
-      resetAt: fresh ? nowMs + WINDOW_MS : entry.resetAt,
-    });
+    recordFailure(userKey, nowMs);
+    recordFailure(ipKey, nowMs);
     logAudit({
       userId: user?.id ?? null,
       action: "login_failed",
@@ -95,8 +140,13 @@ authRouter.post("/auth/login", (req, res) => {
     throw new AppError(401, "INVALID_CREDENTIALS", MESSAGES.invalidCredentials);
   }
 
-  attempts.delete(key);
-  setSessionCookie(res, createSessionToken(user.id, user.passwordHash));
+  attempts.delete(userKey);
+  attempts.delete(ipKey);
+  setSessionCookie(
+    res,
+    createSessionToken(user.id, user.passwordHash),
+    isSecureRequest(req),
+  );
   logAudit({
     userId: user.id,
     action: "login",
@@ -118,7 +168,7 @@ authRouter.post("/auth/logout", (req, res) => {
       details: { username: user.username },
     });
   }
-  clearSessionCookie(res);
+  clearSessionCookie(res, isSecureRequest(req));
   res.json({ ok: true });
 });
 
@@ -147,7 +197,11 @@ authRouter.post("/auth/change-password", requireAuth, (req, res) => {
     .run();
 
   const updated = { ...user, passwordHash, updatedAt: nowIso };
-  setSessionCookie(res, createSessionToken(user.id, passwordHash));
+  setSessionCookie(
+    res,
+    createSessionToken(user.id, passwordHash),
+    isSecureRequest(req),
+  );
   logAudit({
     userId: user.id,
     action: "user.password_change",

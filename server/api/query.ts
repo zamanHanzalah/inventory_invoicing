@@ -1,5 +1,6 @@
 import { and, or, sql, type AnyColumn, type SQL } from "drizzle-orm";
 import type { Request } from "express";
+import { MAX_SEARCH_QUERY_LENGTH } from "../../src/lib/validation";
 
 export type ListQuery = {
   q: string;
@@ -19,7 +20,7 @@ const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 /** Common list params: q, dateFrom, dateTo, page, pageSize (+ sort helpers below). */
 export function parseListQuery(req: Request): ListQuery {
   const query = req.query as Record<string, unknown>;
-  const q = firstString(query.q).trim();
+  const q = firstString(query.q).trim().slice(0, MAX_SEARCH_QUERY_LENGTH);
   const dateFromRaw = firstString(query.dateFrom).trim();
   const dateToRaw = firstString(query.dateTo).trim();
   const page = Math.max(1, Math.floor(Number(firstString(query.page)) || 1));

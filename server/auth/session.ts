@@ -110,16 +110,31 @@ export function readCookie(req: Request, name: string): string | undefined {
   return undefined;
 }
 
-export function setSessionCookie(res: Response, token: string): void {
+/**
+ * The cookie is marked Secure when the request arrived over TLS (directly or
+ * via a terminating proxy), or when SESSION_COOKIE_SECURE=true forces it for a
+ * deployment that terminates TLS in front of the app.
+ */
+export function setSessionCookie(res: Response, token: string, secure = false): void {
+  const secureFlag = secure || process.env.SESSION_COOKIE_SECURE === "true";
   res.setHeader(
     "Set-Cookie",
-    `${SESSION_COOKIE}=${encodeURIComponent(token)}; HttpOnly; Path=/; SameSite=Lax; Max-Age=${SESSION_TTL_SECONDS}`,
+    `${SESSION_COOKIE}=${encodeURIComponent(token)}; HttpOnly; Path=/; SameSite=Lax; Max-Age=${SESSION_TTL_SECONDS}${secureFlag ? "; Secure" : ""}`,
   );
 }
 
-export function clearSessionCookie(res: Response): void {
+export function clearSessionCookie(res: Response, secure = false): void {
+  const secureFlag = secure || process.env.SESSION_COOKIE_SECURE === "true";
   res.setHeader(
     "Set-Cookie",
-    `${SESSION_COOKIE}=; HttpOnly; Path=/; SameSite=Lax; Max-Age=0`,
+    `${SESSION_COOKIE}=; HttpOnly; Path=/; SameSite=Lax; Max-Age=0${secureFlag ? "; Secure" : ""}`,
   );
+}
+
+/** True when the request was served over TLS (direct or behind a proxy). */
+export function isSecureRequest(req: Request): boolean {
+  if (req.secure) return true;
+  const proto = req.headers["x-forwarded-proto"];
+  const value = Array.isArray(proto) ? proto[0] : proto;
+  return typeof value === "string" && value.split(",")[0].trim() === "https";
 }

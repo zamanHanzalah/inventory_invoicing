@@ -1,3 +1,4 @@
+import path from "node:path";
 import express from "express";
 import { sql } from "drizzle-orm";
 import { DB_PATH, db } from "../db/client";
@@ -5,6 +6,7 @@ import { migrationCount } from "../db/migrations";
 import { sessionSecretSource } from "../auth/session";
 import { errorHandler } from "./errors";
 import { resolveSessionUser } from "./middleware/auth";
+import { csrfGuard } from "./middleware/csrf";
 import { shipmentsRouter } from "./routes/shipments";
 import { modelsRouter } from "./routes/models";
 import { ordersRouter } from "./routes/orders";
@@ -19,10 +21,26 @@ import { suppliersRouter } from "./routes/suppliers";
 import { usersRouter } from "./routes/users";
 import { auditLogsRouter } from "./routes/auditLogs";
 
+/**
+ * Proxy topology: by default no proxy is trusted, so req.ip is the socket
+ * address and a client cannot spoof it via X-Forwarded-For. Set
+ * TRUST_PROXY (e.g. "1" or "loopback") when the app runs behind a known proxy.
+ */
+function trustProxySetting(): boolean | number | string {
+  const raw = process.env.TRUST_PROXY;
+  if (!raw) return false;
+  if (raw === "true") return true;
+  if (raw === "false") return false;
+  const asNumber = Number(raw);
+  return Number.isInteger(asNumber) ? asNumber : raw;
+}
+
 export function createApiApp() {
   const app = express();
   app.disable("x-powered-by");
+  app.set("trust proxy", trustProxySetting());
   app.use(express.json({ limit: "512kb" }));
+  app.use(csrfGuard);
 
   app.use((req, _res, next) => {
     console.log(`[api] ${req.method} ${req.originalUrl}`);
@@ -31,27 +49,25 @@ export function createApiApp() {
 
   app.get("/health", (req, res) => {
     let ok = true;
-    let error: string | null = null;
     try {
       db.get(sql`select 1`);
-    } catch (err) {
+    } catch (error) {
       ok = false;
-      error = err instanceof Error ? err.message : String(err);
+      console.error("[api] health check failed:", error);
     }
 
+    // Unauthenticated callers get a bare status flag — never error text.
     const actor = resolveSessionUser(req);
-    const detailed = actor && (actor.role === "admin" || actor.role === "manager");
-    if (!detailed) {
-      res.status(ok ? 200 : 500).json({ ok, error });
+    if (!actor || actor.role !== "admin") {
+      res.status(ok ? 200 : 500).json({ ok });
       return;
     }
 
     res.status(ok ? 200 : 500).json({
       ok,
-      database: DB_PATH,
+      database: path.basename(DB_PATH),
       migrations: migrationCount(),
       sessionSecret: sessionSecretSource(),
-      error,
     });
   });
 

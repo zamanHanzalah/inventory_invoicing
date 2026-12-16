@@ -325,8 +325,9 @@ test("employee role is limited to allowed screens and API routes", async ({
     shipments: Array<Record<string, unknown>>;
   };
   for (const item of inventoryJson.items) {
-    expect(item.unitPrice).toBeNull();
-    expect(item.supplierName).toBeNull();
+    expect(item.unitPrice ?? null).toBeNull();
+    expect(item.supplierName ?? null).toBeNull();
+    expect(item.orderId ?? null).toBeNull();
   }
 
   const shipmentsResponse = await page.request.get("/api/shipments?pageSize=100");
@@ -532,19 +533,36 @@ test("admin database console inspects tables and safely clears operational data"
   await page.getByRole("button", { name: "Run preset" }).first().click();
   const confirmInput = page.getByLabel(/Type CLEAR DATA to confirm/);
   await confirmInput.fill("clear data");
+  await page.getByLabel("Confirm your password").fill(E2E_ADMIN.password);
   await expect(page.getByRole("button", { name: "Clear data" })).toBeDisabled();
   await page.getByRole("button", { name: "Cancel" }).click();
 
   // API: wrong confirmation phrase → 400.
   const wrongPhrase = await page.request.post("/api/admin/database/clear", {
-    data: { target: "preset", preset: "packing_queue", confirmation: "nope" },
+    data: {
+      target: "preset",
+      preset: "packing_queue",
+      confirmation: "nope",
+      password: E2E_ADMIN.password,
+    },
   });
   expect(wrongPhrase.status()).toBe(400);
+
+  // API: clearing without re-entering the password → 400.
+  const noPassword = await page.request.post("/api/admin/database/clear", {
+    data: { target: "preset", preset: "packing_queue", confirmation: "CLEAR DATA" },
+  });
+  expect(noPassword.status()).toBe(400);
 
   // API: protected tables → 403 TABLE_PROTECTED and logged.
   for (const table of ["users", "invoices", "audit_logs"]) {
     const res = await page.request.post("/api/admin/database/clear", {
-      data: { target: "table", table, confirmation: "CLEAR DATA" },
+      data: {
+        target: "table",
+        table,
+        confirmation: "CLEAR DATA",
+        password: E2E_ADMIN.password,
+      },
     });
     expect(res.status()).toBe(403);
     const body = (await res.json()) as { error: { code: string } };
@@ -571,7 +589,12 @@ test("admin database console inspects tables and safely clears operational data"
   const invoicesBefore = (await (await page.request.get("/api/invoices?pageSize=1")).json()) as { total: number };
 
   const clearRes = await page.request.post("/api/admin/database/clear", {
-    data: { target: "preset", preset: "packing_queue", confirmation: "CLEAR DATA" },
+    data: {
+      target: "preset",
+      preset: "packing_queue",
+      confirmation: "CLEAR DATA",
+      password: E2E_ADMIN.password,
+    },
   });
   expect(clearRes.status()).toBe(200);
 

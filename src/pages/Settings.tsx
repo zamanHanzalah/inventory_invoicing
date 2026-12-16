@@ -136,7 +136,7 @@ export default function Settings() {
                       : "font-semibold text-destructive"
                   }
                 >
-                  {health.ok ? "Healthy" : health.error ?? "Error"}
+                  {health.ok ? "Healthy" : "Error"}
                 </dd>
               </div>
               <div className="flex items-center justify-between gap-4">

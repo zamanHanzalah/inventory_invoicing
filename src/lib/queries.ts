@@ -386,7 +386,6 @@ export type HealthInfo = {
   database?: string;
   migrations?: number;
   sessionSecret?: "env" | "ephemeral";
-  error: string | null;
 };
 
 export type ListFilters = {
@@ -1004,6 +1003,7 @@ export function useClearDatabaseData() {
       table?: string;
       preset?: string;
       confirmation: string;
+      password: string;
     }) => post<DatabaseClearResult>("/admin/database/clear", values),
     onSuccess: invalidate,
   });

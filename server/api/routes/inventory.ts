@@ -103,14 +103,20 @@ inventoryRouter.get("/inventory", requireAuth, (req, res) => {
     .offset(offsetOf(list))
     .all();
 
-  const items = rows.map((row) => ({
-    ...row,
-    // Employees get a read-only stock view: no supplier or order links.
-    supplierName: isManager ? row.supplierName : null,
-    shipmentDate: isManager ? row.shipmentDate : null,
-    orderId: isManager ? row.orderId : null,
-    orderNumber: isManager ? row.orderNumber : null,
-  }));
+  const items = rows.map((row) => {
+    if (isManager) return { ...row, unitPrice: null };
+
+    // Employees get a read-only stock view: no prices, supplier or order links.
+    // Sanitized fields are returned as null so clients never read them.
+    return {
+      ...row,
+      supplierName: null,
+      shipmentDate: null,
+      orderId: null,
+      orderNumber: null,
+      unitPrice: null,
+    };
+  });
 
   const counts = db
     .select({

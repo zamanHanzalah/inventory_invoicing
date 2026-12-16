@@ -131,6 +131,7 @@ export default function Database() {
   const [page, setPage] = useState(1);
   const [clearTarget, setClearTarget] = useState<ClearTarget | null>(null);
   const [confirmation, setConfirmation] = useState("");
+  const [confirmPassword, setConfirmPassword] = useState("");
   const [lastResult, setLastResult] = useState<DatabaseClearResult | null>(null);
 
   const tablesQuery = useDatabaseTables();
@@ -153,6 +154,7 @@ export default function Database() {
 
   const openClear = (target: ClearTarget) => {
     setConfirmation("");
+    setConfirmPassword("");
     setClearTarget(target);
   };
 
@@ -160,19 +162,22 @@ export default function Database() {
     if (!open) {
       setClearTarget(null);
       setConfirmation("");
+      setConfirmPassword("");
     }
   };
 
   const phraseMatches = confirmation.trim() === CLEAR_DATA_CONFIRMATION;
+  const canClear = phraseMatches && confirmPassword.trim().length > 0;
 
   const handleConfirmClear = async () => {
-    if (!clearTarget || !phraseMatches) return;
+    if (!clearTarget || !canClear) return;
     try {
       const result = await clearData.mutateAsync({
         target: clearTarget.kind,
         table: clearTarget.kind === "table" ? clearTarget.table : undefined,
         preset: clearTarget.kind === "preset" ? clearTarget.preset : undefined,
         confirmation,
+        password: confirmPassword,
       });
       setLastResult(result);
       toast.success("Database clearing finished.", {
@@ -180,6 +185,7 @@ export default function Database() {
       });
       setClearTarget(null);
       setConfirmation("");
+      setConfirmPassword("");
     } catch (error) {
       toast.error(
         error instanceof ApiError ? error.message : "Could not clear the selected data.",
@@ -582,6 +588,27 @@ export default function Database() {
             ) : null}
           </div>
 
+          <div>
+            <label
+              htmlFor="clear-password"
+              className="eyebrow mb-1.5 block text-[11px]"
+            >
+              Confirm your password
+            </label>
+            <Input
+              id="clear-password"
+              type="password"
+              autoComplete="current-password"
+              value={confirmPassword}
+              onChange={(event) => setConfirmPassword(event.target.value)}
+              placeholder="Your account password"
+              className="h-12 rounded-2xl border-border bg-card px-4"
+            />
+            <p className="mt-1.5 text-[13px] text-muted-foreground">
+              Re-enter your password so a hijacked session can't clear data.
+            </p>
+          </div>
+
           <DialogFooter className="gap-2 sm:gap-2">
             <Button
               type="button"
@@ -596,7 +623,7 @@ export default function Database() {
               type="button"
               variant="destructive"
               onClick={() => void handleConfirmClear()}
-              disabled={!phraseMatches || clearData.isPending}
+              disabled={!canClear || clearData.isPending}
               className="h-11 rounded-2xl"
             >
               {clearData.isPending ? (

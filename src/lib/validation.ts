@@ -46,10 +46,14 @@ export const MESSAGES = {
   shipmentCompletedForbidden:
     "This shipment is completed and is no longer available.",
   databaseConfirmation: "Type CLEAR DATA to confirm this action.",
+  databasePasswordRequired: "Enter your password to confirm this action.",
   protectedTable: "This table is protected and cannot be cleared.",
+  adminActionForbidden: "Only an admin can perform this action.",
 } as const;
 
 export const CLEAR_DATA_CONFIRMATION = "CLEAR DATA";
+/** Max length accepted for the free-text list search `q` parameter. */
+export const MAX_SEARCH_QUERY_LENGTH = 200;
 
 /** Today's date as a local YYYY-MM-DD string (no UTC drift). */
 export function todayIsoDate(date: Date = new Date()): string {

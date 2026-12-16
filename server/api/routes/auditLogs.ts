@@ -31,10 +31,16 @@ auditLogsRouter.get(
     const userId = positiveIntParam(req.query.userId);
     const shipmentId = positiveIntParam(req.query.shipmentId);
 
+    // The shipment filter only scans rows whose details could carry a
+    // shipmentId (the intake rows), never the whole audit log.
     const shipmentFilter = shipmentId
       ? sql`(
           (${auditLogs.entityType} = 'shipment' AND ${auditLogs.entityId} = ${String(shipmentId)})
-          OR CASE WHEN json_valid(${auditLogs.details}) THEN CAST(json_extract(${auditLogs.details}, '$.shipmentId') AS INTEGER) END = ${shipmentId}
+          OR (
+            ${auditLogs.action} = 'inventory.intake'
+            AND json_valid(${auditLogs.details})
+            AND CAST(json_extract(${auditLogs.details}, '$.shipmentId') AS INTEGER) = ${shipmentId}
+          )
         )`
       : undefined;
 
