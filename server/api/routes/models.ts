@@ -265,13 +265,15 @@ modelsRouter.patch(
         .where(eq(shipmentPhoneModels.id, link.id))
         .run();
 
-      // Only unsold units adopt the corrected cost; sold units keep their snapshot.
+      // Only this shipment's unsold units adopt the corrected cost; sold units
+      // keep their snapshot, and another shipment's units keep their own cost.
       const result = tx
         .update(inventoryItems)
         .set({ cost: input.cost })
         .where(
           and(
             eq(inventoryItems.phoneModelId, modelId),
+            eq(inventoryItems.shipmentId, shipmentId),
             eq(inventoryItems.status, "in_stock"),
           ),
         )
@@ -525,6 +527,9 @@ modelsRouter.post("/models/:id/imeis", requireAuth, (req, res) => {
           status: "in_stock",
           receivedAt: nowIso,
           cost: target.cost ?? null,
+          // Ownership is per unit: a shared phone type can sit on several
+          // shipments, so the IMEI records which shipment it arrived on.
+          shipmentId: target.shipmentId,
         })
         .run();
 

@@ -11,8 +11,11 @@ export type ListQuery = {
 };
 
 export function firstString(value: unknown): string {
-  if (Array.isArray(value)) return typeof value[0] === "string" ? value[0] : "";
-  return typeof value === "string" ? value : "";
+  if (Array.isArray(value)) return firstString(value[0]);
+  if (typeof value === "string") return value;
+  // JSON request bodies carry ids as numbers (query params arrive as strings).
+  if (typeof value === "number" && Number.isFinite(value)) return String(value);
+  return "";
 }
 
 const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;

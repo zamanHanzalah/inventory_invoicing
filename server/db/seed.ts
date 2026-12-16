@@ -3,6 +3,7 @@ import type { BetterSQLite3Database } from "drizzle-orm/better-sqlite3";
 import { and, eq, sql } from "drizzle-orm";
 import * as schema from "./schema";
 import {
+  auditLogs,
   customers,
   inventoryItems,
   invoices,
@@ -64,6 +65,95 @@ export function seedAdminUser(db: Db): void {
       generatedPassword +
       " (shown once; change it after signing in).",
   );
+}
+
+/**
+ * Backfills `inventory_items.shipment_id` for rows created before the column
+ * existed.
+ *
+ * Preference order:
+ *  1. The intake audit trail — every `inventory.intake` row records the exact
+ *     shipmentId and the IMEIs it added, so this is authoritative.
+ *  2. Otherwise, only when the phone type is linked to exactly ONE shipment.
+ * A shared type with no audit trail keeps null rather than being guessed onto
+ * the wrong shipment. Idempotent.
+ */
+export function backfillInventoryShipmentIds(db: Db): void {
+  const linkedTo = (phoneModelId: number): number[] =>
+    db
+      .select({ shipmentId: shipmentPhoneModels.shipmentId })
+      .from(shipmentPhoneModels)
+      .where(eq(shipmentPhoneModels.phoneModelId, phoneModelId))
+      .all()
+      .map((row) => row.shipmentId);
+
+  // IMEI -> shipmentId from the intake audit trail (authoritative).
+  const imeiShipment = new Map<string, number>();
+  const intakeRows = db
+    .select({ details: auditLogs.details })
+    .from(auditLogs)
+    .where(eq(auditLogs.action, "inventory.intake"))
+    .all();
+  for (const row of intakeRows) {
+    if (!row.details) continue;
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(row.details);
+    } catch {
+      continue;
+    }
+    const details = parsed as { shipmentId?: unknown; imeis?: unknown };
+    const shipmentId = Number(details.shipmentId);
+    if (!Number.isInteger(shipmentId) || shipmentId <= 0) continue;
+    if (!Array.isArray(details.imeis)) continue;
+    for (const raw of details.imeis) {
+      if (typeof raw === "string") imeiShipment.set(raw, shipmentId);
+    }
+  }
+
+  const unassigned = db
+    .select({
+      id: inventoryItems.id,
+      imei: inventoryItems.imei,
+      phoneModelId: inventoryItems.phoneModelId,
+    })
+    .from(inventoryItems)
+    .where(sql`${inventoryItems.shipmentId} IS NULL`)
+    .all();
+
+  let attributed = 0;
+  let unresolved = 0;
+  db.transaction((tx) => {
+    for (const row of unassigned) {
+      const fromAudit = imeiShipment.get(row.imei);
+      let shipmentId = fromAudit ?? null;
+
+      if (shipmentId === null) {
+        const shipmentIds = linkedTo(row.phoneModelId);
+        if (shipmentIds.length === 1) shipmentId = shipmentIds[0];
+      }
+
+      if (shipmentId === null) {
+        unresolved += 1;
+        continue;
+      }
+
+      tx.update(inventoryItems)
+        .set({ shipmentId })
+        .where(eq(inventoryItems.id, row.id))
+        .run();
+      attributed += 1;
+    }
+  });
+
+  if (attributed > 0) {
+    console.log(`[db] attributed ${attributed} IMEIs to their shipment`);
+  }
+  if (unresolved > 0) {
+    console.warn(
+      `[db] ${unresolved} IMEIs still have no shipment id (shared phone type, no intake record).`,
+    );
+  }
 }
 
 /**
@@ -206,6 +296,7 @@ export function seedIfEmpty(db: Db): void {
             imei,
             status: "in_stock" as const,
             receivedAt: nowIso,
+            shipmentId: shipment.id,
           })),
         )
         .run();

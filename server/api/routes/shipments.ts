@@ -54,10 +54,13 @@ const shipmentListSelect = {
   supplierName: suppliers.name,
   notes: shipments.notes,
   status: shipments.status,
-  modelCount: sql<number>`(select count(*) from shipment_phone_models spm where spm.shipment_id = ${shipments.id})`,
-  totalUnits: sql<number>`(select count(*) from inventory_items ii where ii.phone_model_id in (select spm.phone_model_id from shipment_phone_models spm where spm.shipment_id = ${shipments.id}))`,
-  inStock: sql<number>`(select count(*) from inventory_items ii where ii.status = 'in_stock' and ii.phone_model_id in (select spm.phone_model_id from shipment_phone_models spm where spm.shipment_id = ${shipments.id}))`,
-  sold: sql<number>`(select count(*) from inventory_items ii where ii.status = 'sold' and ii.phone_model_id in (select spm.phone_model_id from shipment_phone_models spm where spm.shipment_id = ${shipments.id}))`,
+  // Every count is scoped to the units that actually belong to this shipment.
+  // A phone type is shared across shipments, so aggregating by phone_model_id
+  // would attribute one shipment's stock to every shipment stocking that type.
+  modelCount: sql<number>`(select count(distinct ii.phone_model_id) from inventory_items ii where ii.shipment_id = ${shipments.id})`,
+  totalUnits: sql<number>`(select count(*) from inventory_items ii where ii.shipment_id = ${shipments.id})`,
+  inStock: sql<number>`(select count(*) from inventory_items ii where ii.shipment_id = ${shipments.id} and ii.status = 'in_stock')`,
+  sold: sql<number>`(select count(*) from inventory_items ii where ii.shipment_id = ${shipments.id} and ii.status = 'sold')`,
 };
 
 function mapShipmentRow<T extends Record<string, unknown>>(row: T) {
@@ -239,7 +242,13 @@ shipmentsRouter.get("/shipments/:id", (req, res) => {
     })
     .from(shipmentPhoneModels)
     .innerJoin(phoneModels, eq(phoneModels.id, shipmentPhoneModels.phoneModelId))
-    .leftJoin(inventoryItems, eq(inventoryItems.phoneModelId, phoneModels.id))
+    .leftJoin(
+      inventoryItems,
+      and(
+        eq(inventoryItems.phoneModelId, phoneModels.id),
+        eq(inventoryItems.shipmentId, shipmentPhoneModels.shipmentId),
+      ),
+    )
     .where(eq(shipmentPhoneModels.shipmentId, id))
     .groupBy(phoneModels.id)
     .orderBy(asc(shipmentPhoneModels.id))
@@ -256,11 +265,7 @@ shipmentsRouter.get("/shipments/:id", (req, res) => {
       phoneModelId: inventoryItems.phoneModelId,
     })
     .from(inventoryItems)
-    .innerJoin(
-      shipmentPhoneModels,
-      eq(shipmentPhoneModels.phoneModelId, inventoryItems.phoneModelId),
-    )
-    .where(eq(shipmentPhoneModels.shipmentId, id))
+    .where(eq(inventoryItems.shipmentId, id))
     .orderBy(asc(inventoryItems.imei))
     .all();
 
@@ -372,22 +377,20 @@ shipmentsRouter.delete("/shipments/:id", requireManager, (req, res) => {
     .all()
     .map((row) => row.phoneModelId);
 
-  // Any IMEI of a model linked to this shipment that has been sold blocks the
-  // delete, so we never orphan an invoiced/sold unit.
-  const soldCount = modelIds.length
-    ? Number(
-        db
-          .select({ count: sql<number>`count(*)` })
-          .from(inventoryItems)
-          .where(
-            sql`${inventoryItems.status} = 'sold' and ${inventoryItems.phoneModelId} in (${sql.join(
-              modelIds.map((modelId) => sql`${modelId}`),
-              sql`, `,
-            )})`,
-          )
-          .get()?.count ?? 0,
+  // Only this shipment's own units matter: a shared phone type stocked on other
+  // shipments must never block or be removed by deleting this one.
+  const soldCount = Number(
+    db
+      .select({ count: sql<number>`count(*)` })
+      .from(inventoryItems)
+      .where(
+        and(
+          eq(inventoryItems.shipmentId, id),
+          eq(inventoryItems.status, "sold"),
+        ),
       )
-    : 0;
+      .get()?.count ?? 0,
+  );
 
   if (soldCount > 0) {
     throw conflict(MESSAGES.shipmentHasSold, "SHIPMENT_HAS_SOLD");
@@ -396,21 +399,11 @@ shipmentsRouter.delete("/shipments/:id", requireManager, (req, res) => {
   let removedImeis = 0;
   let removedModels = 0;
   db.transaction((tx) => {
-    if (modelIds.length) {
-      const removed = tx
-        .delete(inventoryItems)
-        .where(
-          and(
-            eq(inventoryItems.status, "in_stock"),
-            sql`${inventoryItems.phoneModelId} in (${sql.join(
-              modelIds.map((modelId) => sql`${modelId}`),
-              sql`, `,
-            )})`,
-          ),
-        )
-        .run();
-      removedImeis = removed.changes;
-    }
+    const removed = tx
+      .delete(inventoryItems)
+      .where(eq(inventoryItems.shipmentId, id))
+      .run();
+    removedImeis = removed.changes;
     const links = tx
       .delete(shipmentPhoneModels)
       .where(eq(shipmentPhoneModels.shipmentId, id))

@@ -217,6 +217,11 @@ export const inventoryItems = sqliteTable(
     soldAt: text("sold_at"),
     /** Snapshot of the unit's buy cost at scan time (nullable for legacy rows). */
     cost: real("cost"),
+    /** The shipment this IMEI actually arrived on (nullable for legacy rows). */
+    shipmentId: integer("shipment_id").references(() => shipments.id, {
+      onDelete: "set null",
+      onUpdate: "cascade",
+    }),
     orderId: integer("order_id").references(() => orders.id, {
       onDelete: "set null",
       onUpdate: "cascade",
@@ -226,6 +231,7 @@ export const inventoryItems = sqliteTable(
     index("inventory_items_status_idx").on(table.status),
     index("inventory_items_order_idx").on(table.orderId),
     index("inventory_items_model_idx").on(table.phoneModelId),
+    index("inventory_items_shipment_idx").on(table.shipmentId),
     check(
       "inventory_items_imei_format",
       sql`length(imei) = 15 AND imei NOT GLOB '*[^0-9]*'`,
