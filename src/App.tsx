@@ -25,6 +25,7 @@ import Inventory from "./pages/Inventory";
 import Customers from "./pages/Customers";
 import Suppliers from "./pages/Suppliers";
 import Invoices from "./pages/Invoices";
+import Reports from "./pages/Reports";
 import Users from "./pages/Users";
 import AuditLogs from "./pages/AuditLogs";
 import Settings from "./pages/Settings";
@@ -84,6 +85,14 @@ const App = () => (
                 element={
                   <RequireRole roles={MANAGER_ROLES}>
                     <Invoices />
+                  </RequireRole>
+                }
+              />
+              <Route
+                path="/reports"
+                element={
+                  <RequireRole roles={MANAGER_ROLES}>
+                    <Reports />
                   </RequireRole>
                 }
               />

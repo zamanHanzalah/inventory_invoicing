@@ -6,6 +6,7 @@ import { z } from "zod";
  */
 
 export const MAX_UNIT_PRICE = 10000;
+export const MAX_UNIT_COST = 10000;
 export const MAX_IMEI_BATCH = 200;
 export const MIN_PASSWORD_LENGTH = 8;
 
@@ -45,6 +46,11 @@ export const MESSAGES = {
     "This shipment is completed. Re-activate it before adding more stock.",
   shipmentCompletedForbidden:
     "This shipment is completed and is no longer available.",
+  shipmentNotDeletable:
+    "Only an active shipment can be deleted. Re-activate it first if you need to delete it.",
+  shipmentHasSold:
+    "This shipment has sold or invoiced phones and cannot be deleted.",
+  costRequired: "Unit cost is required.",
   databaseConfirmation: "Type CLEAR DATA to confirm this action.",
   databasePasswordRequired: "Enter your password to confirm this action.",
   protectedTable: "This table is protected and cannot be cleared.",
@@ -280,14 +286,43 @@ export const unitPriceSchema = z.coerce
     `Unit price must be ${MAX_UNIT_PRICE.toLocaleString("en-US")} or less.`,
   );
 
-/** Phone types are created inline on a shipment by name only (shared catalogue). */
+/** Cost (buy price) as typed into a text input. Zero is allowed (free/promo). */
+export const costInputSchema = z
+  .string()
+  .trim()
+  .min(1, "Unit cost is required.")
+  .refine((value) => Number.isFinite(Number(value)), "Enter a valid cost.")
+  .refine((value) => Number(value) >= 0, "Cost cannot be negative.")
+  .refine(
+    (value) => Number(value) <= MAX_UNIT_COST,
+    `Cost must be ${MAX_UNIT_COST.toLocaleString("en-US")} or less.`,
+  );
+
+/** Cost (buy price) as received by the API (number or numeric string). */
+export const costSchema = z.coerce
+  .number({ invalid_type_error: "Cost must be a number." })
+  .refine((value) => Number.isFinite(value), "Cost must be a number.")
+  .refine((value) => value >= 0, "Cost cannot be negative.")
+  .refine(
+    (value) => value <= MAX_UNIT_COST,
+    `Cost must be ${MAX_UNIT_COST.toLocaleString("en-US")} or less.`,
+  );
+
+/** Phone types are created inline on a shipment by name + unit cost (shared catalogue). */
 export const phoneModelFormSchema = z.object({
   modelName: modelNameSchema,
+  cost: costInputSchema,
 });
 export type PhoneModelFormValues = z.infer<typeof phoneModelFormSchema>;
 
 export const phoneModelInputSchema = z.object({
   modelName: modelNameSchema,
+  cost: costSchema,
+});
+
+/** Manager edits the unit cost of a phone type on a shipment. */
+export const modelCostUpdateSchema = z.object({
+  cost: costSchema,
 });
 
 /* ------------------------------------------------------------------ orders */

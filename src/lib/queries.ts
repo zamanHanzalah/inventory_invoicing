@@ -69,6 +69,7 @@ export type ShipmentModel = {
   id: number;
   modelName: string;
   createdAt: string;
+  cost: number | null;
   total: number;
   inStock: number;
   sold: number;
@@ -610,8 +611,29 @@ export function useCreateShipment() {
 export function useAddModel(shipmentId: number) {
   const invalidate = useInvalidateAll();
   return useMutation({
-    mutationFn: (values: { modelName: string }) =>
+    mutationFn: (values: { modelName: string; cost: number }) =>
       post<ShipmentModel>(`/shipments/${shipmentId}/models`, values),
+    onSuccess: invalidate,
+  });
+}
+
+export function useUpdateModelCost(shipmentId: number) {
+  const invalidate = useInvalidateAll();
+  return useMutation({
+    mutationFn: (values: { modelId: number; cost: number }) =>
+      patch<{ id: number; modelName: string; cost: number; updatedUnits: number }>(
+        `/shipments/${shipmentId}/models/${values.modelId}/cost`,
+        { cost: values.cost },
+      ),
+    onSuccess: invalidate,
+  });
+}
+
+export function useDeleteShipment() {
+  const invalidate = useInvalidateAll();
+  return useMutation({
+    mutationFn: (shipmentId: number) =>
+      apiFetch<{ ok: true }>(`/shipments/${shipmentId}`, { method: "DELETE" }),
     onSuccess: invalidate,
   });
 }
@@ -886,6 +908,70 @@ export function useStats(enabled = true) {
   return useQuery({
     queryKey: ["stats"],
     queryFn: () => apiFetch<Stats>("/stats"),
+    enabled,
+  });
+}
+
+/* ------------------------------------------------------------------ reports */
+
+export type ReportFilters = ListFilters & {
+  dateFrom?: string;
+  dateTo?: string;
+};
+
+export type ReportRow = {
+  id: number;
+  modelName: string;
+  unitsSold: number;
+  revenue: number;
+  cost: number;
+  profit: number;
+  margin: number | null;
+  inStock: number;
+  stockValue: number;
+  hasCost: boolean;
+};
+
+export type ReportSummary = {
+  revenue: number;
+  cost: number;
+  profit: number;
+  margin: number | null;
+  unitsSold: number;
+  inStock: number;
+  stockValue: number;
+  topByMargin: ReportRow[];
+  topByProfit: ReportRow[];
+  bottomByMargin: ReportRow[];
+};
+
+export function useReportByPhoneType(filters: ReportFilters = {}, enabled = true) {
+  const params: QueryParams = {
+    q: filters.q,
+    dateFrom: filters.dateFrom,
+    dateTo: filters.dateTo,
+    page: filters.page,
+    pageSize: filters.pageSize,
+    sortBy: filters.sortBy,
+    sortDir: filters.sortDir,
+  };
+  return useQuery({
+    queryKey: ["reports", "by-phone-type", params],
+    queryFn: () =>
+      apiFetch<Paged<ReportRow>>(`/reports/by-phone-type${qs(params)}`),
+    enabled,
+  });
+}
+
+export function useReportSummary(filters: ReportFilters = {}, enabled = true) {
+  const params: QueryParams = {
+    q: filters.q,
+    dateFrom: filters.dateFrom,
+    dateTo: filters.dateTo,
+  };
+  return useQuery({
+    queryKey: ["reports", "summary", params],
+    queryFn: () => apiFetch<ReportSummary>(`/reports/summary${qs(params)}`),
     enabled,
   });
 }

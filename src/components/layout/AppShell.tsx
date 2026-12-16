@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { Link, NavLink, Outlet, useNavigate } from "react-router-dom";
 import {
+  BarChart3,
   Boxes,
   ClipboardList,
   Contact,
@@ -113,6 +114,7 @@ const MANAGER_GROUPS: NavGroup[] = [
       { to: "/orders", label: "Orders", icon: ClipboardList, roles: MANAGERS },
       { to: "/packing", label: "Packing", icon: PackageCheck, roles: ALL },
       { to: "/invoices", label: "Invoices", icon: Receipt, roles: MANAGERS },
+      { to: "/reports", label: "Reports", icon: BarChart3, roles: MANAGERS },
     ],
   },
   {

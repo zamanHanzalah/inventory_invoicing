@@ -144,6 +144,8 @@ export const shipmentPhoneModels = sqliteTable(
     phoneModelId: integer("phone_model_id")
       .notNull()
       .references(() => phoneModels.id, { onDelete: "cascade", onUpdate: "cascade" }),
+    /** Buy cost per unit for this phone type on this shipment (nullable for legacy rows). */
+    cost: real("cost"),
     createdAt: text("created_at").notNull(),
   },
   (table) => [
@@ -213,6 +215,8 @@ export const inventoryItems = sqliteTable(
     status: text("status").notNull().default("in_stock"),
     receivedAt: text("received_at").notNull(),
     soldAt: text("sold_at"),
+    /** Snapshot of the unit's buy cost at scan time (nullable for legacy rows). */
+    cost: real("cost"),
     orderId: integer("order_id").references(() => orders.id, {
       onDelete: "set null",
       onUpdate: "cascade",

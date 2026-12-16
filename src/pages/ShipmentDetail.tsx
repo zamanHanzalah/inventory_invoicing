@@ -1,8 +1,15 @@
 import { useState } from "react";
-import { Link, useParams } from "react-router-dom";
+import { Link, useNavigate, useParams } from "react-router-dom";
 import { useForm } from "react-hook-form";
 import { zodResolver } from "@hookform/resolvers/zod";
-import { Archive, Loader2, Plus, RotateCcw, ShieldAlert } from "lucide-react";
+import {
+  Archive,
+  Loader2,
+  Plus,
+  RotateCcw,
+  ShieldAlert,
+  Trash2,
+} from "lucide-react";
 import { toast } from "sonner";
 import { PageHeader } from "@/components/PageHeader";
 import { ModelCard } from "@/components/shipments/ModelCard";
@@ -24,6 +31,7 @@ import { ApiError } from "@/lib/api";
 import { useAuth } from "@/lib/auth";
 import {
   useAddModel,
+  useDeleteShipment,
   useShipment,
   useUpdateShipmentStatus,
 } from "@/lib/queries";
@@ -35,21 +43,24 @@ import {
 
 export default function ShipmentDetail() {
   const params = useParams();
+  const navigate = useNavigate();
   const shipmentId = Number(params.id);
   const { canManage } = useAuth();
   const { data: shipment, isLoading, isError, error } = useShipment(
     Number.isFinite(shipmentId) ? shipmentId : null,
   );
   const addModel = useAddModel(Number.isFinite(shipmentId) ? shipmentId : 0);
+  const deleteShipment = useDeleteShipment();
   const updateStatus = useUpdateShipmentStatus(
     Number.isFinite(shipmentId) ? shipmentId : 0,
   );
   const [confirmOpen, setConfirmOpen] = useState(false);
+  const [deleteOpen, setDeleteOpen] = useState(false);
 
   const form = useForm<PhoneModelFormValues>({
     resolver: zodResolver(phoneModelFormSchema),
     mode: "onChange",
-    defaultValues: { modelName: "" },
+    defaultValues: { modelName: "", cost: "" },
   });
 
   const modelNameValue = form.watch("modelName") ?? "";
@@ -58,13 +69,14 @@ export default function ShipmentDetail() {
     try {
       const added = await addModel.mutateAsync({
         modelName: values.modelName,
+        cost: Number(values.cost),
       });
       toast.success(
         added.reused
           ? `Linked existing phone type "${added.modelName}" to this shipment.`
           : `Added phone type "${added.modelName}".`,
       );
-      form.reset({ modelName: "" });
+      form.reset({ modelName: "", cost: "" });
     } catch (error) {
       if (error instanceof ApiError) {
         if (error.fields || error.field) {
@@ -79,6 +91,19 @@ export default function ShipmentDetail() {
       } else {
         toast.error("Could not add the phone type.");
       }
+    }
+  };
+
+  const handleDeleteShipment = async () => {
+    try {
+      await deleteShipment.mutateAsync(shipmentId);
+      toast.success(`${shipmentLabel(shipmentId)} and its phone types were deleted.`);
+      setDeleteOpen(false);
+      navigate("/shipments");
+    } catch (err) {
+      toast.error(
+        err instanceof ApiError ? err.message : "Could not delete the shipment.",
+      );
     }
   };
 
@@ -170,20 +195,34 @@ export default function ShipmentDetail() {
           <div className="flex flex-wrap items-center gap-2">
             <StatusChip status={shipment.status} />
             {canManage ? (
-              <Button
-                type="button"
-                variant={isActive ? "default" : "outline"}
-                onClick={() => setConfirmOpen(true)}
-                disabled={updateStatus.isPending}
-                className="h-11 rounded-2xl px-4 text-[14px]"
-              >
+              <>
+                <Button
+                  type="button"
+                  variant={isActive ? "default" : "outline"}
+                  onClick={() => setConfirmOpen(true)}
+                  disabled={updateStatus.isPending}
+                  className="h-11 rounded-2xl px-4 text-[14px]"
+                >
+                  {isActive ? (
+                    <Archive className="mr-1.5 h-4 w-4" />
+                  ) : (
+                    <RotateCcw className="mr-1.5 h-4 w-4" />
+                  )}
+                  {isActive ? "Complete shipment" : "Re-activate shipment"}
+                </Button>
                 {isActive ? (
-                  <Archive className="mr-1.5 h-4 w-4" />
-                ) : (
-                  <RotateCcw className="mr-1.5 h-4 w-4" />
-                )}
-                {isActive ? "Complete shipment" : "Re-activate shipment"}
-              </Button>
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    onClick={() => setDeleteOpen(true)}
+                    disabled={deleteShipment.isPending}
+                    className="h-11 rounded-2xl px-4 text-[14px] text-destructive hover:bg-destructive/10 hover:text-destructive"
+                  >
+                    <Trash2 className="mr-1.5 h-4 w-4" />
+                    Delete shipment
+                  </Button>
+                ) : null}
+              </>
             ) : null}
           </div>
         }
@@ -230,11 +269,12 @@ export default function ShipmentDetail() {
           <p className="mb-3 text-[14px] leading-relaxed text-muted-foreground">
             Add a phone type to this shipment. Reuse an existing type by typing its
             exact name — phone types are shared across shipments, inventory and orders.
+            Enter the unit cost you paid for this phone type on this shipment.
           </p>
           <Form {...form}>
             <form
               onSubmit={form.handleSubmit(onSubmit)}
-              className="grid gap-4 sm:grid-cols-[1fr_auto] sm:items-start"
+              className="grid gap-4 sm:grid-cols-[1fr_160px_auto] sm:items-start"
               noValidate
             >
               <FormField
@@ -258,6 +298,31 @@ export default function ShipmentDetail() {
                         {modelNameValue.length}/100
                       </span>
                     </div>
+                  </FormItem>
+                )}
+              />
+
+              <FormField
+                control={form.control}
+                name="cost"
+                render={({ field }) => (
+                  <FormItem>
+                    <FormLabel className="eyebrow">Unit cost</FormLabel>
+                    <FormControl>
+                      <div className="relative">
+                        <span className="pointer-events-none absolute left-3.5 top-1/2 -translate-y-1/2 font-mono text-[14px] text-muted-foreground">
+                          $
+                        </span>
+                        <Input
+                          inputMode="decimal"
+                          placeholder="120"
+                          autoComplete="off"
+                          className="h-12 rounded-2xl border-border bg-card pl-7 pr-4 font-mono tabular-nums"
+                          {...field}
+                        />
+                      </div>
+                    </FormControl>
+                    <FormMessage className="field-error" />
                   </FormItem>
                 )}
               />
@@ -321,6 +386,17 @@ export default function ShipmentDetail() {
         onConfirm={() => void handleStatusChange()}
         pending={updateStatus.isPending}
         destructive={false}
+      />
+
+      <ConfirmDialog
+        open={deleteOpen}
+        onOpenChange={setDeleteOpen}
+        title="Delete this shipment?"
+        description={`This permanently removes ${shipmentLabel(shipment.id)} and its phone types. Any in-stock IMEIs that were scanned into it are removed too. Shipments with sold or invoiced phones cannot be deleted.`}
+        confirmLabel="Yes, delete shipment"
+        onConfirm={() => void handleDeleteShipment()}
+        pending={deleteShipment.isPending}
+        destructive
       />
     </div>
   );

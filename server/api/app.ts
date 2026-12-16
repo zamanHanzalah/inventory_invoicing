@@ -15,6 +15,7 @@ import { invoiceRouter } from "./routes/invoice";
 import { databaseRouter } from "./routes/database";
 import { inventoryRouter } from "./routes/inventory";
 import { statsRouter } from "./routes/stats";
+import { reportsRouter } from "./routes/reports";
 import { authRouter } from "./routes/auth";
 import { customersRouter } from "./routes/customers";
 import { suppliersRouter } from "./routes/suppliers";
@@ -83,6 +84,7 @@ export function createApiApp() {
   app.use(invoiceRouter);
   app.use(inventoryRouter);
   app.use(statsRouter);
+  app.use(reportsRouter);
   app.use(databaseRouter);
 
   app.use((_req, res) => {

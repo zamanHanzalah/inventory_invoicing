@@ -1,5 +1,5 @@
 import { Router } from "express";
-import { asc, desc, eq, sql } from "drizzle-orm";
+import { and, asc, desc, eq, sql } from "drizzle-orm";
 import { db } from "../../db/client";
 import {
   inventoryItems,
@@ -17,6 +17,7 @@ import {
 } from "../../../src/lib/validation";
 import {
   badRequest,
+  conflict,
   forbidden,
   notFound,
   parseBody,
@@ -231,6 +232,7 @@ shipmentsRouter.get("/shipments/:id", (req, res) => {
       id: phoneModels.id,
       modelName: phoneModels.modelName,
       createdAt: phoneModels.createdAt,
+      cost: shipmentPhoneModels.cost,
       total: sql<number>`count(${inventoryItems.id})`,
       inStock: sql<number>`coalesce(sum(case when ${inventoryItems.status} = 'in_stock' then 1 else 0 end), 0)`,
       sold: sql<number>`coalesce(sum(case when ${inventoryItems.status} = 'sold' then 1 else 0 end), 0)`,
@@ -272,6 +274,7 @@ shipmentsRouter.get("/shipments/:id", (req, res) => {
     supplierEmail: isManager ? shipment.supplierEmail : null,
     models: models.map((model) => ({
       ...model,
+      cost: isManager ? model.cost : null,
       total: Number(model.total),
       inStock: Number(model.inStock),
       sold: Number(model.sold),
@@ -335,4 +338,100 @@ shipmentsRouter.patch("/shipments/:id/status", requireManager, (req, res) => {
   });
 
   res.json({ ...current, status: input.status });
+});
+
+/**
+ * Delete an accidental shipment. Only an active shipment with no sold/invoiced
+ * IMEIs can be deleted; its unsold in-stock IMEIs and phone-type links are
+ * removed with it (child-first, one transaction).
+ */
+shipmentsRouter.delete("/shipments/:id", requireManager, (req, res) => {
+  const actor = currentUser(req);
+  const id = parseId(req.params.id, "shipment id");
+
+  const shipment = db
+    .select({
+      id: shipments.id,
+      status: shipments.status,
+      supplierId: shipments.supplierId,
+      shipmentDate: shipments.shipmentDate,
+    })
+    .from(shipments)
+    .where(eq(shipments.id, id))
+    .get();
+  if (!shipment) throw notFound(MESSAGES.shipmentNotFound, "SHIPMENT_NOT_FOUND");
+
+  if (shipment.status !== "active") {
+    throw conflict(MESSAGES.shipmentNotDeletable, "SHIPMENT_NOT_ACTIVE");
+  }
+
+  const modelIds = db
+    .select({ phoneModelId: shipmentPhoneModels.phoneModelId })
+    .from(shipmentPhoneModels)
+    .where(eq(shipmentPhoneModels.shipmentId, id))
+    .all()
+    .map((row) => row.phoneModelId);
+
+  // Any IMEI of a model linked to this shipment that has been sold blocks the
+  // delete, so we never orphan an invoiced/sold unit.
+  const soldCount = modelIds.length
+    ? Number(
+        db
+          .select({ count: sql<number>`count(*)` })
+          .from(inventoryItems)
+          .where(
+            sql`${inventoryItems.status} = 'sold' and ${inventoryItems.phoneModelId} in (${sql.join(
+              modelIds.map((modelId) => sql`${modelId}`),
+              sql`, `,
+            )})`,
+          )
+          .get()?.count ?? 0,
+      )
+    : 0;
+
+  if (soldCount > 0) {
+    throw conflict(MESSAGES.shipmentHasSold, "SHIPMENT_HAS_SOLD");
+  }
+
+  let removedImeis = 0;
+  let removedModels = 0;
+  db.transaction((tx) => {
+    if (modelIds.length) {
+      const removed = tx
+        .delete(inventoryItems)
+        .where(
+          and(
+            eq(inventoryItems.status, "in_stock"),
+            sql`${inventoryItems.phoneModelId} in (${sql.join(
+              modelIds.map((modelId) => sql`${modelId}`),
+              sql`, `,
+            )})`,
+          ),
+        )
+        .run();
+      removedImeis = removed.changes;
+    }
+    const links = tx
+      .delete(shipmentPhoneModels)
+      .where(eq(shipmentPhoneModels.shipmentId, id))
+      .run();
+    removedModels = links.changes;
+    tx.delete(shipments).where(eq(shipments.id, id)).run();
+  });
+
+  logAudit({
+    userId: actor.id,
+    action: "shipment.delete",
+    entityType: "shipment",
+    entityId: id,
+    details: {
+      shipmentId: id,
+      shipmentDate: shipment.shipmentDate,
+      supplierId: shipment.supplierId,
+      removedModels,
+      removedImeis,
+    },
+  });
+
+  res.json({ ok: true });
 });

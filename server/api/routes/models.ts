@@ -11,6 +11,7 @@ import {
 import {
   MESSAGES,
   MAX_IMEI_BATCH,
+  modelCostUpdateSchema,
   normalizeImei,
   phoneModelInputSchema,
 } from "../../../src/lib/validation";
@@ -56,8 +57,12 @@ function findPhoneTypeByName(name: string) {
     .get();
 }
 
-/** Links a phone type to a shipment (idempotent). */
-function linkPhoneTypeToShipment(shipmentId: number, phoneModelId: number) {
+/** Links a phone type to a shipment with its batch unit cost (idempotent upsert). */
+function linkPhoneTypeToShipment(
+  shipmentId: number,
+  phoneModelId: number,
+  cost: number,
+) {
   const existing = db
     .select({ id: shipmentPhoneModels.id })
     .from(shipmentPhoneModels)
@@ -68,11 +73,18 @@ function linkPhoneTypeToShipment(shipmentId: number, phoneModelId: number) {
       ),
     )
     .get();
-  if (existing) return;
+  if (existing) {
+    db.update(shipmentPhoneModels)
+      .set({ cost })
+      .where(eq(shipmentPhoneModels.id, existing.id))
+      .run();
+    return;
+  }
   db.insert(shipmentPhoneModels)
     .values({
       shipmentId,
       phoneModelId,
+      cost,
       createdAt: new Date().toISOString(),
     })
     .run();
@@ -166,7 +178,7 @@ modelsRouter.post("/shipments/:id/models", requireAuth, requireManager, (req, re
     createdType = true;
   }
 
-  linkPhoneTypeToShipment(shipmentId, phoneType.id);
+  linkPhoneTypeToShipment(shipmentId, phoneType.id, input.cost);
 
   if (createdType) {
     logAudit({
@@ -178,6 +190,7 @@ modelsRouter.post("/shipments/:id/models", requireAuth, requireManager, (req, re
         shipmentId,
         modelId: phoneType.id,
         modelName: phoneType.modelName,
+        cost: input.cost,
       },
     });
   } else {
@@ -190,12 +203,14 @@ modelsRouter.post("/shipments/:id/models", requireAuth, requireManager, (req, re
         shipmentId,
         modelId: phoneType.id,
         modelName: phoneType.modelName,
+        cost: input.cost,
       },
     });
   }
 
   res.status(createdType ? 201 : 200).json({
     ...phoneType,
+    cost: input.cost,
     total: 0,
     inStock: 0,
     sold: 0,
@@ -203,6 +218,89 @@ modelsRouter.post("/shipments/:id/models", requireAuth, requireManager, (req, re
     reused: !createdType,
   });
 });
+
+/**
+ * Update the batch unit cost of a phone type on a shipment. Sold units keep
+ * their snapshotted cost; unsold in-stock units of this type adopt the new
+ * cost so the whole not-yet-sold batch shares the corrected price.
+ */
+modelsRouter.patch(
+  "/shipments/:id/models/:modelId/cost",
+  requireAuth,
+  requireManager,
+  (req, res) => {
+    const actor = currentUser(req);
+    const shipmentId = parseId(req.params.id, "shipment id");
+    const modelId = parseId(req.params.modelId, "model id");
+    const input = parseBody(modelCostUpdateSchema, req.body);
+
+    const link = db
+      .select({ id: shipmentPhoneModels.id })
+      .from(shipmentPhoneModels)
+      .where(
+        and(
+          eq(shipmentPhoneModels.shipmentId, shipmentId),
+          eq(shipmentPhoneModels.phoneModelId, modelId),
+        ),
+      )
+      .get();
+    if (!link) {
+      throw notFound(
+        "This phone type isn't linked to that shipment.",
+        "MODEL_NOT_LINKED",
+      );
+    }
+
+    const model = db
+      .select({ id: phoneModels.id, modelName: phoneModels.modelName })
+      .from(phoneModels)
+      .where(eq(phoneModels.id, modelId))
+      .get();
+    if (!model) throw notFound(MESSAGES.modelNotFound, "MODEL_NOT_FOUND");
+
+    let updatedUnits = 0;
+    db.transaction((tx) => {
+      tx.update(shipmentPhoneModels)
+        .set({ cost: input.cost })
+        .where(eq(shipmentPhoneModels.id, link.id))
+        .run();
+
+      // Only unsold units adopt the corrected cost; sold units keep their snapshot.
+      const result = tx
+        .update(inventoryItems)
+        .set({ cost: input.cost })
+        .where(
+          and(
+            eq(inventoryItems.phoneModelId, modelId),
+            eq(inventoryItems.status, "in_stock"),
+          ),
+        )
+        .run();
+      updatedUnits = result.changes;
+    });
+
+    logAudit({
+      userId: actor.id,
+      action: "shipment_model.cost_update",
+      entityType: "phone_model",
+      entityId: modelId,
+      details: {
+        shipmentId,
+        modelId,
+        modelName: model.modelName,
+        cost: input.cost,
+        updatedUnits,
+      },
+    });
+
+    res.json({
+      id: model.id,
+      modelName: model.modelName,
+      cost: input.cost,
+      updatedUnits,
+    });
+  },
+);
 
 /**
  * Remove a phone type from the shared catalogue. Only allowed when nothing
@@ -338,6 +436,7 @@ modelsRouter.post("/models/:id/imeis", requireAuth, (req, res) => {
     .select({
       shipmentId: shipments.id,
       status: shipments.status,
+      cost: shipmentPhoneModels.cost,
     })
     .from(shipmentPhoneModels)
     .innerJoin(shipments, eq(shipments.id, shipmentPhoneModels.shipmentId))
@@ -425,6 +524,7 @@ modelsRouter.post("/models/:id/imeis", requireAuth, (req, res) => {
           imei,
           status: "in_stock",
           receivedAt: nowIso,
+          cost: target.cost ?? null,
         })
         .run();
 

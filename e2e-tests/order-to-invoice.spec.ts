@@ -91,6 +91,7 @@ test("manager creates a customer-only order, employee scans IMEIs, manager price
   await expect(page.getByRole("heading", { name: supplier })).toBeVisible();
 
   await page.getByLabel("Phone type name").fill(modelName);
+  await page.getByLabel("Unit cost").fill("120");
   await page.getByRole("button", { name: "Add type" }).click();
 
   const modelCard = page
@@ -149,7 +150,7 @@ test("manager creates a customer-only order, employee scans IMEIs, manager price
   }
   // Employees get a "Sales" category heading with Packing under it, like other roles.
   await expect(page.getByText("Sales", { exact: true })).toBeVisible();
-  for (const hidden of ["Orders", "Invoices", "Customers", "Suppliers", "Users", "Audit Logs", "Settings", "Database"]) {
+  for (const hidden of ["Orders", "Invoices", "Reports", "Customers", "Suppliers", "Users", "Audit Logs", "Settings", "Database"]) {
     await expect(page.getByRole("link", { name: hidden, exact: true })).toHaveCount(0);
   }
 
@@ -286,7 +287,7 @@ test("employee role is limited to allowed screens and API routes", async ({
   }
   // Employees now see a "Sales" group heading above Packing.
   await expect(page.getByText("Sales", { exact: true })).toBeVisible();
-  for (const hidden of ["Orders", "Invoices", "Customers", "Suppliers", "Users", "Audit Logs", "Settings", "Database"]) {
+  for (const hidden of ["Orders", "Invoices", "Reports", "Customers", "Suppliers", "Users", "Audit Logs", "Settings", "Database"]) {
     await expect(page.getByRole("link", { name: hidden, exact: true })).toHaveCount(0);
   }
   for (const hiddenGroup of ["Contacts", "Administration"]) {
@@ -298,7 +299,7 @@ test("employee role is limited to allowed screens and API routes", async ({
   await expect(page.getByText("IMEIs sold")).toHaveCount(0);
 
   // Direct URL access to restricted screens shows the forbidden panel.
-  for (const path of ["/orders", "/invoices", "/users", "/audit-logs", "/database", "/customers", "/suppliers", "/settings"]) {
+  for (const path of ["/orders", "/invoices", "/reports", "/users", "/audit-logs", "/database", "/customers", "/suppliers", "/settings"]) {
     await page.goto(path);
     await expect(
       page.getByText("You don't have permission to view this page"),
@@ -314,6 +315,8 @@ test("employee role is limited to allowed screens and API routes", async ({
     page.request.get("/api/models").then((r) => r.status()),
     page.request.get("/api/orders").then((r) => r.status()),
     page.request.get("/api/invoices").then((r) => r.status()),
+    page.request.get("/api/reports/by-phone-type").then((r) => r.status()),
+    page.request.get("/api/reports/summary").then((r) => r.status()),
     page.request.get("/api/admin/database/tables").then((r) => r.status()),
     postAsPage(page, "/api/admin/database/clear", {}).then((r) => r.status()),
     postAsPage(page, "/api/shipments", {}).then((r) => r.status()),
@@ -395,6 +398,7 @@ test("employee IMEI intake, shipment completion, re-activation and grouped audit
   const shipmentLabelText = `SHP-${String(shipmentId).padStart(4, "0")}`;
 
   await page.getByLabel("Phone type name").fill(modelName);
+  await page.getByLabel("Unit cost").fill("150");
   await page.getByRole("button", { name: "Add type" }).click();
 
   const detailRes = await page.request.get(`/api/shipments/${shipmentId}`);
@@ -447,7 +451,7 @@ test("employee IMEI intake, shipment completion, re-activation and grouped audit
     page.request.get(`/api/models/${modelId}/imeis`).then((r) => r.status()),
     page.request
       .post(`/api/shipments/${shipmentId}/models`, {
-        data: { modelName: "Blocked Model" },
+        data: { modelName: "Blocked Model", cost: 100 },
       })
       .then((r) => r.status()),
     page.request

@@ -21,6 +21,8 @@ for (const file of [
   "drizzle/0001_customers_auth.sql",
   "drizzle/0002_auto.sql",
   "drizzle/0003_shared_phone_types.sql",
+  "drizzle/0004_auto.sql",
+  "drizzle/0005_auto.sql",
 ]) {
   const sqlText = readFileSync(path.join(root, file), "utf8");
   const statements = sqlText
