@@ -513,6 +513,30 @@ databaseRouter.post("/admin/database/clear", (req, res) => {
     throw badRequest("That password is incorrect.", "password");
   }
 
+  // Validate the target before touching the cooldown: a rejected request
+  // (unknown table/preset, or a protected table) must not consume the clear
+  // cooldown, otherwise a few bad attempts would rate-limit real clears.
+  if (input.target === "table") {
+    const tableName = input.table ?? "";
+    const meta = TABLE_META.get(tableName);
+    if (!meta) {
+      throw badRequest("Choose a valid table to clear.", "table");
+    }
+    if (!meta.clearable) {
+      logPermissionDenied(req, {
+        entityType: "database_table",
+        entityId: tableName,
+        details: { reason: "protected_table", target: "table" },
+      });
+      throw new AppError(403, "TABLE_PROTECTED", MESSAGES.protectedTable);
+    }
+  } else {
+    const presetName = input.preset ?? "";
+    if (!Object.prototype.hasOwnProperty.call(PRESET_META, presetName)) {
+      throw badRequest("Choose a valid reset preset.", "preset");
+    }
+  }
+
   const nowMs = Date.now();
   if (nowMs - lastClearAt < CLEAR_COOLDOWN_MS) {
     throw new AppError(
@@ -529,19 +553,6 @@ databaseRouter.post("/admin/database/clear", (req, res) => {
 
   if (input.target === "table") {
     const tableName = input.table ?? "";
-    const meta = TABLE_META.get(tableName);
-    if (!meta) {
-      throw badRequest("Choose a valid table to clear.", "table");
-    }
-    if (!meta.clearable) {
-      logPermissionDenied(req, {
-        entityType: "database_table",
-        entityId: tableName,
-        details: { reason: "protected_table", target: "table" },
-      });
-      throw new AppError(403, "TABLE_PROTECTED", MESSAGES.protectedTable);
-    }
-
     result = sqlite.transaction(() => runTableClear(tableName))();
     const changedTables = Object.entries(result.cleared)
       .filter(([, count]) => count > 0)
@@ -556,9 +567,6 @@ databaseRouter.post("/admin/database/clear", (req, res) => {
     };
   } else {
     const presetName = input.preset ?? "";
-    if (!Object.prototype.hasOwnProperty.call(PRESET_META, presetName)) {
-      throw badRequest("Choose a valid reset preset.", "preset");
-    }
     const preset = presetName as PresetKey;
     result = sqlite.transaction(() => runPresetClear(preset))();
     auditAction = preset === "safe_reset" ? "database.reset" : "database.clear";
