@@ -20,3 +20,7 @@ export async function postAsPage(page: Page, path: string, data: unknown) {
 export async function patchAsPage(page: Page, path: string, data: unknown) {
   return page.request.patch(path, { headers: sameOriginHeader(page), data });
 }
+
+export async function deleteAsPage(page: Page, path: string) {
+  return page.request.delete(path, { headers: sameOriginHeader(page) });
+}

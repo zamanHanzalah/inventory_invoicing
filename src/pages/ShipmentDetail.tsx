@@ -308,11 +308,11 @@ export default function ShipmentDetail() {
                 render={({ field }) => (
                   <FormItem>
                     <FormLabel className="eyebrow">Unit cost</FormLabel>
-                    <FormControl>
-                      <div className="relative">
-                        <span className="pointer-events-none absolute left-3.5 top-1/2 -translate-y-1/2 font-mono text-[14px] text-muted-foreground">
-                          $
-                        </span>
+                    <div className="relative">
+                      <span className="pointer-events-none absolute left-3.5 top-1/2 -translate-y-1/2 font-mono text-[14px] text-muted-foreground">
+                        $
+                      </span>
+                      <FormControl>
                         <Input
                           inputMode="decimal"
                           placeholder="120"
@@ -320,8 +320,8 @@ export default function ShipmentDetail() {
                           className="h-12 rounded-2xl border-border bg-card pl-7 pr-4 font-mono tabular-nums"
                           {...field}
                         />
-                      </div>
-                    </FormControl>
+                      </FormControl>
+                    </div>
                     <FormMessage className="field-error" />
                   </FormItem>
                 )}

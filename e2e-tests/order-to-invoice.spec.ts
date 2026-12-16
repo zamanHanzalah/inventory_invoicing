@@ -1,6 +1,6 @@
 import { test, expect, type Page } from "@playwright/test";
 import { E2E_ADMIN, ensureE2eAdmin } from "./fixtures/admin";
-import { postAsPage } from "./fixtures/csrf";
+import { deleteAsPage, patchAsPage, postAsPage } from "./fixtures/csrf";
 
 test.describe.configure({ timeout: 60_000 });
 
@@ -638,6 +638,8 @@ test("admin database console inspects tables and safely clears operational data"
   // logs, and leaves the database queryable with invoice triggers restored.
   const usersBeforeWipe = (await (await page.request.get("/api/users?pageSize=100")).json()) as { total: number };
   const auditBeforeWipe = (await (await page.request.get("/api/audit-logs?pageSize=1")).json()) as { total: number };
+  // Wait out the admin clear cooldown (2s) after the previous clear.
+  await new Promise((resolve) => setTimeout(resolve, 2200));
   const wipeRes = await postAsPage(page, "/api/admin/database/clear", {
     target: "preset",
     preset: "wipe_all",
@@ -700,6 +702,7 @@ test("admin can open every screen and use sidebar navigation", async ({ page }) 
     ["Orders", "Orders"],
     ["Packing", "Packing"],
     ["Invoices", "Invoices"],
+    ["Reports", "Reports"],
     ["Inventory", "Inventory"],
     ["Customers", "Customers"],
     ["Suppliers", "Suppliers"],
@@ -734,5 +737,143 @@ test("admin can open every screen and use sidebar navigation", async ({ page }) 
   await expect(page.getByRole("link", { name: "Orders", exact: true })).toBeVisible();
   await page.getByRole("link", { name: "Orders", exact: true }).click();
   await expect(page).toHaveURL(/\/orders$/);
-  await expect(page.getByRole("heading", { name: "Orders" })).toBeVisible();
+  await expect(
+    page.getByRole("heading", { name: "Orders", exact: true }),
+  ).toBeVisible();
+});
+
+/**
+ * Cost, delete-shipment and reports: a manager adds a phone type with a unit
+ * cost, edits the cost (unsold units update), invoices an order, reads the
+ * report, deletes an empty active shipment, and is blocked from deleting a
+ * shipment with a sold IMEI.
+ */
+test("manager manages shipment cost, deletes an accidental shipment, and reads profit reports", async ({
+  page,
+}) => {
+  await signIn(page, E2E_ADMIN.username, E2E_ADMIN.password);
+
+  const stamp = Date.now().toString();
+  const suffix = stamp.slice(-6);
+  const modelName = `E2E Cost Phone ${suffix}`;
+  const supplierName = `E2E Cost Supplier ${suffix}`;
+  const customerName = `E2E Cost Customer ${suffix}`;
+  const imei = `3535${stamp.slice(-11)}`;
+
+  // Create supplier + active shipment via the API.
+  const supplierRes = await postAsPage(page, "/api/suppliers", { name: supplierName });
+  expect(supplierRes.status()).toBe(201);
+  const supplier = (await supplierRes.json()) as { id: number };
+
+  const shipmentRes = await postAsPage(page, "/api/shipments", {
+    shipmentDate: new Date().toISOString().slice(0, 10),
+    supplierId: supplier.id,
+  });
+  expect(shipmentRes.status()).toBe(201);
+  const shipment = (await shipmentRes.json()) as { id: number };
+
+  // Add the phone type with a cost through the UI.
+  await page.goto(`/shipments/${shipment.id}`);
+  await expect(page.getByRole("heading", { name: supplierName })).toBeVisible();
+  await page.getByLabel("Phone type name").fill(modelName);
+  await page.getByLabel("Unit cost").fill("100");
+  await page.getByRole("button", { name: "Add type" }).click();
+
+  const modelCard = page
+    .locator("section")
+    .filter({ has: page.getByRole("heading", { name: modelName }) });
+  await expect(modelCard).toHaveCount(1);
+  await expect(modelCard.getByText(/Cost \$100\.00 \/ unit/)).toBeVisible();
+
+  const detailRes = await page.request.get(`/api/shipments/${shipment.id}`);
+  const detail = (await detailRes.json()) as {
+    models: Array<{ id: number; modelName: string; cost: number | null }>;
+  };
+  const modelId = detail.models.find((m) => m.modelName === modelName)?.id;
+  expect(Number.isInteger(modelId)).toBe(true);
+  expect(detail.models.find((m) => m.id === modelId)?.cost).toBe(100);
+
+  // Scan one IMEI into the phone type (snapshots the unit cost).
+  const intakeRes = await postAsPage(page, `/api/models/${modelId}/imeis`, {
+    imei,
+    shipmentId: shipment.id,
+  });
+  expect(intakeRes.status()).toBe(201);
+
+  // Edit the unit cost via the UI; the unsold unit adopts the new cost.
+  await modelCard.getByRole("button", { name: "Edit cost" }).click();
+  const costInput = page.getByLabel(`Unit cost for ${modelName}`);
+  await costInput.fill("140");
+  await page.getByRole("button", { name: "Save cost" }).click();
+  await expect(modelCard.getByText(/Cost \$140\.00 \/ unit/)).toBeVisible();
+
+  const costPatch = await patchAsPage(
+    page,
+    `/api/shipments/${shipment.id}/models/${modelId}/cost`,
+    { cost: 140 },
+  );
+  expect(costPatch.status()).toBe(200);
+
+  // Create a customer + order, scan the IMEI, price it, pack and invoice it.
+  const customerRes = await postAsPage(page, "/api/customers", { name: customerName });
+  expect(customerRes.status()).toBe(201);
+  const customer = (await customerRes.json()) as { id: number };
+
+  const orderNumber = `RPT-${suffix}`;
+  const orderRes = await postAsPage(page, "/api/orders", {
+    orderNumber,
+    customerId: customer.id,
+  });
+  expect(orderRes.status()).toBe(201);
+  const order = (await orderRes.json()) as { id: number };
+
+  const scanRes = await postAsPage(page, `/api/packing/orders/${order.id}/scan`, { imei });
+  expect(scanRes.status()).toBe(200);
+  const priceRes = await postAsPage(page, `/api/orders/${order.id}/items`, {
+    phoneModelId: modelId,
+    unitPrice: 200,
+  });
+  expect([200, 201]).toContain(priceRes.status());
+  const packRes = await postAsPage(page, `/api/packing/orders/${order.id}/pack`, {});
+  expect(packRes.status()).toBe(200);
+  const invoiceRes = await postAsPage(page, `/api/orders/${order.id}/invoice`, {});
+  expect(invoiceRes.status()).toBe(200);
+
+  // Reports page shows the phone type with revenue/cost/profit/margin.
+  await page.getByRole("link", { name: "Reports", exact: true }).click();
+  await expect(page.getByRole("heading", { name: "Reports", exact: true })).toBeVisible();
+  await page.getByLabel("Search phone types").fill(modelName);
+  const reportRow = page
+    .locator("table tbody tr")
+    .filter({ hasText: modelName });
+  await expect(reportRow).toHaveCount(1);
+  // 1 sold, revenue $200.00, cost $140.00, profit $60.00.
+  await expect(reportRow.getByRole("cell")).toHaveText([
+    modelName,
+    "1",
+    "$200.00",
+    "$140.00",
+    "$60.00",
+    "30.0%",
+    "0",
+    "$0.00",
+  ]);
+
+  // Deleting a shipment with a sold IMEI is blocked.
+  const blockedDelete = await deleteAsPage(page, `/api/shipments/${shipment.id}`);
+  expect(blockedDelete.status()).toBe(409);
+
+  // Deleting an empty active shipment via the UI works.
+  const emptyShipmentRes = await postAsPage(page, "/api/shipments", {
+    shipmentDate: new Date().toISOString().slice(0, 10),
+    supplierId: supplier.id,
+  });
+  expect(emptyShipmentRes.status()).toBe(201);
+  const emptyShipment = (await emptyShipmentRes.json()) as { id: number };
+  await page.goto(`/shipments/${emptyShipment.id}`);
+  await page.getByRole("button", { name: "Delete shipment" }).click();
+  await page.getByRole("button", { name: "Yes, delete shipment" }).click();
+  await expect(page).toHaveURL(/\/shipments$/);
+  const goneRes = await page.request.get(`/api/shipments/${emptyShipment.id}`);
+  expect(goneRes.status()).toBe(404);
 });
