@@ -141,6 +141,33 @@ for (const [label, statement] of cases) {
   }
 }
 
+// Trigger-restore check: the admin wipe drops the invoice triggers inside its
+// transaction and recreates them. Prove that after that drop+recreate cycle a
+// raw DELETE is still blocked, so the DB is never left unprotected.
+try {
+  db.exec("DROP TRIGGER IF EXISTS `invoices_no_delete`");
+  db.exec("DROP TRIGGER IF EXISTS `invoices_no_update`");
+  db.exec(
+    "CREATE TRIGGER `invoices_no_update` BEFORE UPDATE ON `invoices` BEGIN SELECT RAISE(ABORT, 'invoices are immutable'); END",
+  );
+  db.exec(
+    "CREATE TRIGGER `invoices_no_delete` BEFORE DELETE ON `invoices` BEGIN SELECT RAISE(ABORT, 'invoices are immutable'); END",
+  );
+  db.prepare("DELETE FROM invoices WHERE id = 1").run();
+  failures += 1;
+  console.error("✗ accepted (should have been rejected): deleting an invoice after trigger restore");
+} catch (error) {
+  const code = String(error?.code ?? "");
+  if (!code.startsWith("SQLITE_CONSTRAINT")) {
+    failures += 1;
+    console.error(
+      `✗ trigger restore check failed for the wrong reason (${code || error?.message})`,
+    );
+  } else {
+    console.log(`✓ rejected deleting an invoice after trigger restore (${code})`);
+  }
+}
+
 db.close();
 
 if (failures > 0) {

@@ -86,10 +86,9 @@ const EMPLOYEE_GROUPS: NavGroup[] = [
     ],
   },
   {
-    id: "packing",
-    label: "Packing",
-    icon: PackageCheck,
-    standalone: true,
+    id: "sales",
+    label: "Sales",
+    icon: ShoppingCart,
     items: [
       { to: "/packing", label: "Packing", icon: PackageCheck, roles: ALL },
     ],

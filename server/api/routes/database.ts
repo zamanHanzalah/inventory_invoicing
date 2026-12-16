@@ -36,13 +36,15 @@ const DATABASE_TABLES: DatabaseTableMeta[] = [
     name: "customers",
     label: "Customers",
     clearable: true,
-    clearRule: "Deletes customers that have no orders. Customers with orders are skipped.",
+    clearRule:
+      "Deletes every customer (their orders are removed first if needed, so FK stays valid). Hard delete — testing only.",
   },
   {
     name: "suppliers",
     label: "Suppliers",
     clearable: true,
-    clearRule: "Deletes suppliers that have no shipments. Suppliers with shipments are skipped.",
+    clearRule:
+      "Deletes every supplier (their shipments are removed first if needed). Hard delete — testing only.",
   },
   {
     name: "users",
@@ -61,40 +63,41 @@ const DATABASE_TABLES: DatabaseTableMeta[] = [
     label: "Shipments",
     clearable: true,
     clearRule:
-      "Deletes shipments whose linked phone types have no inventory or order references. Protected shipments are skipped.",
+      "Deletes every shipment and its phone-type links. Hard delete — testing only.",
   },
   {
     name: "phone_models",
     label: "Phone types",
     clearable: true,
     clearRule:
-      "Deletes shared phone types that have no inventory items and are not used by an order (their shipment links cascade). Types in use are skipped.",
+      "Deletes every phone type (its shipment links cascade; inventory/order references are cleared first). Hard delete — testing only.",
   },
   {
     name: "inventory_items",
     label: "Inventory items",
     clearable: true,
     clearRule:
-      "Deletes in-stock IMEIs only. Sold units, including those attached to invoiced orders, are protected.",
+      "Deletes every inventory item (in-stock and sold). Hard delete — testing only.",
   },
   {
     name: "orders",
     label: "Orders",
     clearable: true,
     clearRule:
-      "Deletes draft and packed orders only, releasing their IMEIs to stock. Invoiced orders are protected.",
+      "Deletes every order — including invoiced ones — along with their order items and invoices. Hard delete — testing only.",
   },
   {
     name: "order_items",
     label: "Order items",
     clearable: false,
-    lockedReason: "Requested order items are managed through Orders or cleared with draft/packed orders.",
+    lockedReason: "Requested order items are managed through Orders or cleared with orders.",
   },
   {
     name: "invoices",
     label: "Invoices",
-    clearable: false,
-    lockedReason: "Invoices are immutable once generated and can never be cleared.",
+    clearable: true,
+    clearRule:
+      "Deletes every invoice and flips its order back to packed. Hard delete — testing only.",
   },
   {
     name: "audit_logs",
@@ -107,6 +110,11 @@ const DATABASE_TABLES: DatabaseTableMeta[] = [
 const TABLE_META = new Map(DATABASE_TABLES.map((table) => [table.name, table]));
 
 const PRESET_META = {
+  wipe_all: {
+    label: "Wipe all testing data",
+    description:
+      "Deletes every shipment, inventory item, phone type, order, invoice, customer and supplier so you can start fresh. Users and audit logs are kept. Hard delete — testing only.",
+  },
   packing_queue: {
     label: "Clear packing queue",
     description:
@@ -125,6 +133,34 @@ const PRESET_META = {
 } as const;
 
 type PresetKey = keyof typeof PRESET_META;
+
+/**
+ * The invoice immutability triggers, kept in sync with drizzle/0001_customers_auth.sql.
+ * They are dropped and recreated *inside one transaction* only for the admin-only
+ * hard-wipe paths, so the database is never left without them. The audit-log
+ * triggers are never touched — audit rows stay permanently append-only.
+ */
+const INVOICE_TRIGGER_DROP_SQL = [
+  "DROP TRIGGER IF EXISTS `invoices_no_update`",
+  "DROP TRIGGER IF EXISTS `invoices_no_delete`",
+];
+const INVOICE_TRIGGER_CREATE_SQL = [
+  "CREATE TRIGGER `invoices_no_update` BEFORE UPDATE ON `invoices` BEGIN SELECT RAISE(ABORT, 'invoices are immutable'); END",
+  "CREATE TRIGGER `invoices_no_delete` BEFORE DELETE ON `invoices` BEGIN SELECT RAISE(ABORT, 'invoices are immutable'); END",
+];
+
+/**
+ * Runs `fn` with the invoice triggers temporarily dropped, then always recreates
+ * them — inside the caller's transaction. The audit-log triggers are untouched.
+ */
+function withoutInvoiceTriggers<T>(fn: () => T): T {
+  for (const sql of INVOICE_TRIGGER_DROP_SQL) sqlite.prepare(sql).run();
+  try {
+    return fn();
+  } finally {
+    for (const sql of INVOICE_TRIGGER_CREATE_SQL) sqlite.prepare(sql).run();
+  }
+}
 
 const clearSchema = z.object({
   target: z.enum(["table", "preset"]),
@@ -379,20 +415,159 @@ function clearUnusedStockAndRecords(): ClearOperationResult {
   ]);
 }
 
+/* ----------------------------------------------------------------------------
+ * Hard-delete helpers (testing only, admin Database console).
+ *
+ * These really remove rows — including invoiced orders and their immutable
+ * invoices — by temporarily dropping the invoice triggers inside the caller's
+ * transaction (see withoutInvoiceTriggers). They always run inside
+ * sqlite.transaction(...) from the route handler, so a failure rolls everything
+ * back and the triggers are guaranteed to be recreated.
+ * -------------------------------------------------------------------------- */
+
+/** Counts rows in `table` before deleting it, then deletes the whole table. */
+function deleteAllRows(table: string): number {
+  const count = countOf(table);
+  if (count > 0) sqlite.prepare(`DELETE FROM ${quoteIdent(table)}`).run();
+  return count;
+}
+
+/** Deletes every order (incl. invoiced) with their invoices and order items. */
+function hardClearOrders(): ClearOperationResult {
+  return withoutInvoiceTriggers(() => {
+    const invoices = deleteAllRows("invoices");
+    const orderItems = deleteAllRows("order_items");
+    // Release inventory linked to orders back to stock before the orders go.
+    const releasedImeis = sqlite
+      .prepare(
+        "UPDATE inventory_items SET status = 'in_stock', sold_at = NULL, order_id = NULL WHERE order_id IS NOT NULL",
+      )
+      .run().changes;
+    const orders = deleteAllRows("orders");
+    return {
+      cleared: { orders, order_items: orderItems, invoices },
+      skipped: {},
+      releasedImeis,
+    };
+  });
+}
+
+/** Deletes every invoice and flips its order back to packed. */
+function hardClearInvoices(): ClearOperationResult {
+  return withoutInvoiceTriggers(() => {
+    const affectedOrders = sqlite
+      .prepare(
+        "SELECT COUNT(*) AS count FROM orders WHERE status = 'invoiced'",
+      )
+      .get() as { count: number };
+    const invoices = deleteAllRows("invoices");
+    sqlite
+      .prepare("UPDATE orders SET status = 'packed' WHERE status = 'invoiced'")
+      .run();
+    return {
+      cleared: { invoices, orders_uninvoiced: Number(affectedOrders.count) },
+      skipped: {},
+      releasedImeis: 0,
+    };
+  });
+}
+
+/** Deletes every shipment and its shipment-phone-type links. */
+function hardClearShipments(): ClearOperationResult {
+  const links = deleteAllRows("shipment_phone_models");
+  const shipments = deleteAllRows("shipments");
+  return {
+    cleared: { shipments, shipment_phone_models: links },
+    skipped: {},
+    releasedImeis: 0,
+  };
+}
+
+/** Deletes every phone type; inventory + order items referencing it go first. */
+function hardClearPhoneModels(): ClearOperationResult {
+  const inventory = deleteAllRows("inventory_items");
+  const orderItems = deleteAllRows("order_items");
+  // Shipment links cascade on phone_models delete; count them first for the report.
+  const links = countOf("shipment_phone_models");
+  const phoneModels = deleteAllRows("phone_models");
+  return {
+    cleared: {
+      phone_models: phoneModels,
+      inventory_items: inventory,
+      order_items: orderItems,
+      shipment_phone_models: links,
+    },
+    skipped: {},
+    releasedImeis: 0,
+  };
+}
+
+function hardClearInventory(): ClearOperationResult {
+  const inventory = deleteAllRows("inventory_items");
+  return {
+    cleared: { inventory_items: inventory },
+    skipped: {},
+    releasedImeis: 0,
+  };
+}
+
+function hardClearCustomers(): ClearOperationResult {
+  // Orders reference customers with ON DELETE restrict, so clear orders first.
+  const ordersResult = hardClearOrders();
+  const customers = deleteAllRows("customers");
+  return mergeOperations([
+    ordersResult,
+    { cleared: { customers }, skipped: {}, releasedImeis: 0 },
+  ]);
+}
+
+function hardClearSuppliers(): ClearOperationResult {
+  // Shipments reference suppliers with ON DELETE restrict, so clear them first.
+  const shipmentsResult = hardClearShipments();
+  const suppliers = deleteAllRows("suppliers");
+  return mergeOperations([
+    shipmentsResult,
+    { cleared: { suppliers }, skipped: {}, releasedImeis: 0 },
+  ]);
+}
+
+/**
+ * Wipes every business table in FK-safe, child-first order. Users and audit
+ * logs are untouched. Runs inside the caller's transaction.
+ */
+function wipeAllTestingData(): ClearOperationResult {
+  return withoutInvoiceTriggers(() => {
+    const cleared: Record<string, number> = {};
+    // Child-first so foreign keys stay satisfied throughout.
+    cleared.invoices = deleteAllRows("invoices");
+    cleared.order_items = deleteAllRows("order_items");
+    cleared.inventory_items = deleteAllRows("inventory_items");
+    cleared.orders = deleteAllRows("orders");
+    cleared.shipment_phone_models = deleteAllRows("shipment_phone_models");
+    cleared.shipments = deleteAllRows("shipments");
+    cleared.phone_models = deleteAllRows("phone_models");
+    cleared.customers = deleteAllRows("customers");
+    cleared.suppliers = deleteAllRows("suppliers");
+    return { cleared, skipped: {}, releasedImeis: 0 };
+  });
+}
+
 function runTableClear(table: string): ClearOperationResult {
   switch (table) {
     case "customers":
-      return clearUnreferencedCustomers();
+      return hardClearCustomers();
     case "suppliers":
-      return clearUnreferencedSuppliers();
+      return hardClearSuppliers();
     case "shipments":
-      return clearDeletableShipments();
+      return hardClearShipments();
     case "phone_models":
-      return clearUnusedPhoneModels();
+      return hardClearPhoneModels();
     case "orders":
-      return clearPackingQueueRows();
+      return hardClearOrders();
+    case "invoices":
+      return hardClearInvoices();
     case "inventory_items":
-      return clearInStockInventory();
+      return hardClearInventory();
     default:
       throw new AppError(403, "TABLE_PROTECTED", MESSAGES.protectedTable);
   }
@@ -400,6 +575,8 @@ function runTableClear(table: string): ClearOperationResult {
 
 function runPresetClear(preset: PresetKey): ClearOperationResult {
   switch (preset) {
+    case "wipe_all":
+      return wipeAllTestingData();
     case "packing_queue":
       return clearPackingQueueRows();
     case "unused_stock":
@@ -569,7 +746,10 @@ databaseRouter.post("/admin/database/clear", (req, res) => {
     const presetName = input.preset ?? "";
     const preset = presetName as PresetKey;
     result = sqlite.transaction(() => runPresetClear(preset))();
-    auditAction = preset === "safe_reset" ? "database.reset" : "database.clear";
+    auditAction =
+      preset === "safe_reset" || preset === "wipe_all"
+        ? "database.reset"
+        : "database.clear";
     const changedTables = Object.entries(result.cleared)
       .filter(([, count]) => count > 0)
       .map(([table]) => table);

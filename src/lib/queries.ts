@@ -1001,7 +1001,7 @@ export function useClearDatabaseData() {
     mutationFn: (values: {
       target: "table" | "preset";
       table?: string;
-      preset?: string;
+      preset?: "wipe_all" | "packing_queue" | "unused_stock" | "safe_reset";
       confirmation: string;
       password: string;
     }) => post<DatabaseClearResult>("/admin/database/clear", values),

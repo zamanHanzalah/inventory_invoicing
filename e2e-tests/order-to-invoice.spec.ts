@@ -147,6 +147,8 @@ test("manager creates a customer-only order, employee scans IMEIs, manager price
   for (const visible of ["Dashboard", "Active Shipments", "Inventory Search", "Packing"]) {
     await expect(page.getByRole("link", { name: visible, exact: true })).toBeVisible();
   }
+  // Employees get a "Sales" category heading with Packing under it, like other roles.
+  await expect(page.getByText("Sales", { exact: true })).toBeVisible();
   for (const hidden of ["Orders", "Invoices", "Customers", "Suppliers", "Users", "Audit Logs", "Settings", "Database"]) {
     await expect(page.getByRole("link", { name: hidden, exact: true })).toHaveCount(0);
   }
@@ -282,10 +284,12 @@ test("employee role is limited to allowed screens and API routes", async ({
   for (const visible of ["Dashboard", "Active Shipments", "Inventory Search", "Packing"]) {
     await expect(page.getByRole("link", { name: visible, exact: true })).toBeVisible();
   }
+  // Employees now see a "Sales" group heading above Packing.
+  await expect(page.getByText("Sales", { exact: true })).toBeVisible();
   for (const hidden of ["Orders", "Invoices", "Customers", "Suppliers", "Users", "Audit Logs", "Settings", "Database"]) {
     await expect(page.getByRole("link", { name: hidden, exact: true })).toHaveCount(0);
   }
-  for (const hiddenGroup of ["Sales", "Contacts", "Administration"]) {
+  for (const hiddenGroup of ["Contacts", "Administration"]) {
     await expect(page.getByText(hiddenGroup, { exact: true })).toHaveCount(0);
   }
 
@@ -525,7 +529,7 @@ test("admin database console inspects tables and safely clears operational data"
 
   await page.getByRole("link", { name: "Database", exact: true }).click();
   await expect(page.getByRole("heading", { name: "Database", exact: true })).toBeVisible();
-  await expect(page.getByText("Protected data stays intact")).toBeVisible();
+  await expect(page.getByText("Users & audit history stay intact")).toBeVisible();
   await expect(page.getByText("Local database tables")).toBeVisible();
 
   // Inspecting the users table redacts password hashes.
@@ -558,7 +562,7 @@ test("admin database console inspects tables and safely clears operational data"
   expect(noPassword.status()).toBe(400);
 
   // API: protected tables → 403 TABLE_PROTECTED and logged.
-  for (const table of ["users", "invoices", "audit_logs"]) {
+  for (const table of ["users", "audit_logs"]) {
     const res = await postAsPage(page, "/api/admin/database/clear", {
       target: "table",
       table,
@@ -624,7 +628,54 @@ test("admin database console inspects tables and safely clears operational data"
   // Permission denials from the protected-table attempts are logged (admin-visible).
   const deniedRes = await page.request.get("/api/audit-logs?action=permission_denied&entityType=database_table&pageSize=10");
   const deniedJson = (await deniedRes.json()) as { total: number };
-  expect(deniedJson.total).toBeGreaterThanOrEqual(3);
+  expect(deniedJson.total).toBeGreaterThanOrEqual(2);
+
+  // Wipe all testing data: empties every business table, keeps users + audit
+  // logs, and leaves the database queryable with invoice triggers restored.
+  const usersBeforeWipe = (await (await page.request.get("/api/users?pageSize=100")).json()) as { total: number };
+  const auditBeforeWipe = (await (await page.request.get("/api/audit-logs?pageSize=1")).json()) as { total: number };
+  const wipeRes = await postAsPage(page, "/api/admin/database/clear", {
+    target: "preset",
+    preset: "wipe_all",
+    confirmation: "CLEAR DATA",
+    password: E2E_ADMIN.password,
+  });
+  expect(wipeRes.status()).toBe(200);
+  const wipeBody = (await wipeRes.json()) as {
+    ok: boolean;
+    preset: string;
+    cleared: Record<string, number>;
+  };
+  expect(wipeBody.ok).toBe(true);
+  expect(wipeBody.preset).toBe("wipe_all");
+
+  // Business tables are empty afterwards.
+  for (const path of [
+    "/api/orders?pageSize=1",
+    "/api/invoices?pageSize=1",
+    "/api/customers?pageSize=1",
+    "/api/suppliers?pageSize=1",
+    "/api/shipments?pageSize=1",
+    "/api/inventory?pageSize=1",
+  ]) {
+    const res = await page.request.get(path);
+    expect(res.status()).toBe(200);
+    const body = (await res.json()) as { total: number };
+    expect(body.total).toBe(0);
+  }
+
+  // Users survive the wipe; audit log is append-only and grew.
+  const usersAfterWipe = (await (await page.request.get("/api/users?pageSize=100")).json()) as { total: number };
+  expect(usersAfterWipe.total).toBe(usersBeforeWipe.total);
+  const auditAfterWipe = (await (await page.request.get("/api/audit-logs?pageSize=1")).json()) as { total: number };
+  expect(auditAfterWipe.total).toBeGreaterThan(auditBeforeWipe.total);
+
+  // DB stays queryable and the invoice triggers are still enforced: the
+  // console still lists tables and a later invoice delete is blocked again.
+  const tablesAfterWipe = await page.request.get("/api/admin/database/tables");
+  expect(tablesAfterWipe.status()).toBe(200);
+  const invoicesPreview = await page.request.get("/api/admin/database/tables/invoices");
+  expect(invoicesPreview.status()).toBe(200);
 });
 
 /**

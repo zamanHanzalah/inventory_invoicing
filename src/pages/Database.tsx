@@ -35,10 +35,12 @@ import {
 import { CLEAR_DATA_CONFIRMATION } from "@/lib/validation";
 import { cn } from "@/lib/utils";
 
+type PresetKey = "wipe_all" | "packing_queue" | "unused_stock" | "safe_reset";
+
 type ClearTarget =
   | {
       kind: "preset";
-      preset: "packing_queue" | "unused_stock" | "safe_reset";
+      preset: PresetKey;
       title: string;
       description: string;
     }
@@ -50,10 +52,18 @@ type ClearTarget =
     };
 
 const PRESETS: Array<{
-  preset: "packing_queue" | "unused_stock" | "safe_reset";
+  preset: PresetKey;
   label: string;
   description: string;
+  destructive?: boolean;
 }> = [
+  {
+    preset: "wipe_all",
+    destructive: true,
+    label: "Wipe all testing data",
+    description:
+      "Deletes every shipment, inventory item, phone type, order, invoice, customer and supplier so you can start fresh. Users and audit logs are kept.",
+  },
   {
     preset: "packing_queue",
     label: "Clear packing queue",
@@ -203,7 +213,7 @@ export default function Database() {
       <PageHeader
         eyebrow="Administration · Admin only"
         title="Database"
-        description="Inspect the local SQLite tables and safely clear operational data. Users, invoices, and audit history are protected and are never deleted."
+        description="Inspect the local SQLite tables and clear operational data. Users and audit history are protected and are never deleted; invoiced orders and invoices can be cleared for testing."
       />
 
       <div className="mb-5 flex items-start gap-3 rounded-3xl border border-[hsl(36_80%_70%)] bg-[hsl(36_92%_93%)] p-4 text-[hsl(26_72%_24%)]">
@@ -212,14 +222,13 @@ export default function Database() {
         </span>
         <div>
           <p className="font-display text-base font-semibold tracking-tight">
-            Protected data stays intact
+            Users &amp; audit history stay intact
           </p>
           <p className="mt-0.5 text-[14px] leading-relaxed">
-            <span className="font-medium">users</span>,{" "}
-            <span className="font-medium">invoices</span>, and{" "}
+            <span className="font-medium">users</span> and{" "}
             <span className="font-medium">audit_logs</span> can be inspected here
-            but are never cleared. Invoiced orders and the records needed to
-            render their invoices are preserved automatically.
+            but are never cleared. Everything else — including invoiced orders
+            and their invoices — can be cleared for testing.
           </p>
         </div>
       </div>
@@ -441,9 +450,19 @@ export default function Database() {
           {PRESETS.map((preset) => (
             <div
               key={preset.preset}
-              className="flex flex-col rounded-2xl border border-border/80 bg-secondary/20 p-4"
+              className={cn(
+                "flex flex-col rounded-2xl border p-4",
+                preset.destructive
+                  ? "border-destructive/40 bg-destructive/5 md:col-span-3"
+                  : "border-border/80 bg-secondary/20",
+              )}
             >
-              <p className="font-display text-[16px] font-semibold tracking-tight">
+              <p
+                className={cn(
+                  "font-display text-[16px] font-semibold tracking-tight",
+                  preset.destructive && "text-destructive",
+                )}
+              >
                 {preset.label}
               </p>
               <p className="mt-1.5 flex-1 text-[13.5px] leading-relaxed text-muted-foreground">
@@ -460,17 +479,22 @@ export default function Database() {
                     description: preset.description,
                   })
                 }
-                className="mt-4 h-10 rounded-2xl border-destructive/30 bg-card px-3 text-destructive hover:bg-destructive/10 hover:text-destructive"
+                className={cn(
+                  "mt-4 h-10 rounded-2xl px-3",
+                  preset.destructive
+                    ? "w-fit border-destructive bg-destructive text-white hover:bg-destructive/90 hover:text-white"
+                    : "border-destructive/30 bg-card text-destructive hover:bg-destructive/10 hover:text-destructive",
+                )}
               >
                 <Trash2 className="mr-1.5 h-4 w-4" />
-                Run preset
+                {preset.destructive ? "Wipe all testing data" : "Run preset"}
               </Button>
             </div>
           ))}
         </div>
 
         <div className="mt-6 border-t border-border/70 pt-5">
-          <p className="eyebrow mb-3">Clear a single table (safe rows only)</p>
+          <p className="eyebrow mb-3">Clear a single table</p>
           <div className="grid gap-2.5 sm:grid-cols-2">
             {clearableTables.map((table) => (
               <div
@@ -496,7 +520,7 @@ export default function Database() {
                       title: `Clear ${table.label}`,
                       description:
                         table.clearRule ??
-                        "Only rows that can be safely removed will be cleared.",
+                        "Every row in this table will be deleted.",
                     })
                   }
                   className="shrink-0 rounded-xl text-destructive hover:bg-destructive/10 hover:text-destructive"
@@ -561,8 +585,10 @@ export default function Database() {
           </DialogHeader>
 
           <div className="rounded-2xl border border-destructive/25 bg-destructive/5 px-3.5 py-3 text-[13.5px] leading-relaxed text-destructive">
-            This action cannot be undone. Users, invoices, and audit logs are never
-            deleted, and protected rows are skipped.
+            This action cannot be undone.{" "}
+            {clearTarget?.kind === "preset" && clearTarget.preset === "wipe_all"
+              ? "Every shipment, inventory item, phone type, order, invoice, customer and supplier will be permanently deleted. Users and audit logs are kept."
+              : "Users and audit logs are never deleted."}
           </div>
 
           <div>
