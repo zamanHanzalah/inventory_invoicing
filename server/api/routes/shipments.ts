@@ -23,6 +23,7 @@ import {
   parseId,
 } from "../errors";
 import { logAudit, logPermissionDenied } from "../audit";
+import { maskImei } from "../mask";
 import { currentUser, requireAuth, requireManager } from "../middleware/auth";
 import {
   combine,
@@ -274,7 +275,15 @@ shipmentsRouter.get("/shipments/:id", (req, res) => {
       total: Number(model.total),
       inStock: Number(model.inStock),
       sold: Number(model.sold),
-      imeis: items.filter((item) => item.phoneModelId === model.id),
+      // Employees see stock counts and masked IMEIs (last 6 digits) only —
+      // never the full IMEI inventory or the order an item is linked to.
+      imeis: items
+        .filter((item) => item.phoneModelId === model.id)
+        .map((item) => ({
+          ...item,
+          imei: isManager ? item.imei : maskImei(item.imei),
+          orderId: isManager ? item.orderId : null,
+        })),
     })),
   });
 });

@@ -84,8 +84,9 @@ function publicUser(user: User) {
     username: user.username,
     role: user.role,
     isActive: user.isActive,
-    usesDefaultPassword:
-      user.username === "admin" && verifyPassword("admin", user.passwordHash),
+    // A fresh install no longer seeds a well-known password (see server/db/seed.ts),
+    // so there is no lingering "default credential" state to flag.
+    usesDefaultPassword: false,
   };
 }
 
@@ -141,11 +142,15 @@ authRouter.post("/auth/login", (req, res) => {
   }
 
   attempts.delete(userKey);
-  attempts.delete(ipKey);
+  // The per-IP bucket is shared across every account behind one NAT/office IP.
+  // Never clear it here: otherwise any single successful login (including an
+  // attacker's own low-privilege account) would wipe the IP-wide failure
+  // count and re-open password spraying. It expires on its own window instead.
   setSessionCookie(
     res,
     createSessionToken(user.id, user.passwordHash),
     isSecureRequest(req),
+    req,
   );
   logAudit({
     userId: user.id,
@@ -168,7 +173,7 @@ authRouter.post("/auth/logout", (req, res) => {
       details: { username: user.username },
     });
   }
-  clearSessionCookie(res, isSecureRequest(req));
+  clearSessionCookie(res, isSecureRequest(req), req);
   res.json({ ok: true });
 });
 
@@ -201,6 +206,7 @@ authRouter.post("/auth/change-password", requireAuth, (req, res) => {
     res,
     createSessionToken(user.id, passwordHash),
     isSecureRequest(req),
+    req,
   );
   logAudit({
     userId: user.id,

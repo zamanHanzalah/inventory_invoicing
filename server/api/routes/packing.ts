@@ -23,6 +23,7 @@ import {
   parseId,
 } from "../errors";
 import { buildOrderDetail } from "../orderData";
+import { maskImei, maskImeis, maskName } from "../mask";
 import { logAudit, logPermissionDenied } from "../audit";
 import { currentUser, requireAuth } from "../middleware/auth";
 import {
@@ -45,9 +46,11 @@ function isManagerRole(role: string): boolean {
 }
 
 /**
- * Packing payload: the scanned IMEIs grouped per phone type. Prices, totals
- * and customer contact details are only included for managers — employees
- * never receive financial data.
+ * Packing payload: the scanned IMEIs grouped per phone type. Prices, totals,
+ * customer contact details, full IMEI values and the customer name are only
+ * included for managers — employees see counts plus masked IMEIs (last 6
+ * digits) and a masked customer name, enough to scan and unscan their work
+ * without exposing the full IMEI inventory or the customer base.
  */
 function buildPackingDetail(orderId: number, isManager: boolean) {
   const detail = buildOrderDetail(orderId);
@@ -56,7 +59,7 @@ function buildPackingDetail(orderId: number, isManager: boolean) {
   const base = {
     id: detail.id,
     orderNumber: detail.orderNumber,
-    customerName: detail.customerName,
+    customerName: isManager ? detail.customerName : maskName(detail.customerName),
     createdAt: detail.createdAt,
     status: detail.status,
     scannedUnits: detail.scannedUnits,
@@ -69,11 +72,11 @@ function buildPackingDetail(orderId: number, isManager: boolean) {
       lineId: group.lineId,
       unitPrice: isManager ? group.unitPrice : null,
       lineTotal: isManager ? group.lineTotal : null,
-      imeis: group.imeis,
+      imeis: isManager ? group.imeis : maskImeis(group.imeis),
     })),
     units: detail.units.map((unit) => ({
       id: unit.id,
-      imei: unit.imei,
+      imei: isManager ? unit.imei : maskImei(unit.imei),
       status: unit.status,
       soldAt: unit.soldAt,
       phoneModelId: unit.phoneModelId,
@@ -160,13 +163,19 @@ function syncPricedLineQuantity(
 }
 
 packingRouter.get("/packing/orders", (req, res) => {
-  void currentUser(req);
+  const actor = currentUser(req);
+  const isManager = isManagerRole(actor.role);
   const list = parseListQuery(req);
   const customerId = positiveIntParam(req.query.customerId);
 
   const filters = combine([
-    textMatch(list.q, [orders.orderNumber, customers.name]),
-    customerId ? eq(orders.customerId, customerId) : undefined,
+    // Customer search and customer filter are manager-only so employees cannot
+    // probe the customer base through the queue's search side channel.
+    textMatch(
+      list.q,
+      isManager ? [orders.orderNumber, customers.name] : [orders.orderNumber],
+    ),
+    isManager && customerId ? eq(orders.customerId, customerId) : undefined,
     dateRangeFilter(orders.createdAt, list),
     // The packing queue only contains orders still waiting to be scanned.
     eq(orders.status, "draft"),
@@ -176,7 +185,7 @@ packingRouter.get("/packing/orders", (req, res) => {
     {
       createdAt: orders.createdAt,
       orderNumber: orders.orderNumber,
-      customer: customers.name,
+      ...(isManager ? { customer: customers.name } : {}),
     },
     req,
     "createdAt",
@@ -224,7 +233,7 @@ packingRouter.get("/packing/orders", (req, res) => {
     return {
       id: row.id,
       orderNumber: row.orderNumber,
-      customerName: row.customerName,
+      customerName: isManager ? row.customerName : maskName(row.customerName),
       createdAt: row.createdAt,
       status: row.status,
       scannedUnits,

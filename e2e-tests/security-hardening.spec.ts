@@ -1,6 +1,7 @@
 import { test, expect, type Page } from "@playwright/test";
 import { E2E_ADMIN, ensureE2eAdmin } from "./fixtures/admin";
 import { MANAGER_USER, ensureSecurityTestUsers } from "./fixtures/login-users";
+import { patchAsPage, postAsPage } from "./fixtures/csrf";
 
 test.describe.configure({ timeout: 60_000 });
 
@@ -48,12 +49,10 @@ test("manager cannot escalate privileges, health leaks nothing, CSRF and login r
   await expect(page.getByRole("button", { name: "Create user" })).toHaveCount(0);
 
   // API: a manager cannot create an admin account.
-  const createAdmin = await page.request.post("/api/users", {
-    data: {
-      username: `e2e.escalate.${suffix}`,
-      password: `Escalate!${suffix}`,
-      role: "admin",
-    },
+  const createAdmin = await postAsPage(page, "/api/users", {
+    username: `e2e.escalate.${suffix}`,
+    password: `Escalate!${suffix}`,
+    role: "admin",
   });
   expect(createAdmin.status()).toBe(403);
 
@@ -65,8 +64,8 @@ test("manager cannot escalate privileges, health leaks nothing, CSRF and login r
   const managerCreatedId = usersJson.items[0]?.id;
   expect(Number.isInteger(managerCreatedId)).toBe(true);
 
-  const promote = await page.request.patch(`/api/users/${managerCreatedId}`, {
-    data: { role: "admin" },
+  const promote = await patchAsPage(page, `/api/users/${managerCreatedId}`, {
+    role: "admin",
   });
   expect(promote.status()).toBe(403);
 
@@ -77,8 +76,8 @@ test("manager cannot escalate privileges, health leaks nothing, CSRF and login r
   };
   const adminId = adminRowJson.items.find((row) => row.role === "admin")?.id;
   expect(Number.isInteger(adminId)).toBe(true);
-  const resetAdmin = await page.request.post(`/api/users/${adminId}/password`, {
-    data: { password: "Hijacked!pass123" },
+  const resetAdmin = await postAsPage(page, `/api/users/${adminId}/password`, {
+    password: "Hijacked!pass123",
   });
   expect(resetAdmin.status()).toBe(403);
 
@@ -98,9 +97,22 @@ test("manager cannot escalate privileges, health leaks nothing, CSRF and login r
   });
   expect(crossOrigin.status()).toBe(403);
 
-  // CSRF: form-encoded (non-JSON) bodies are rejected.
+  // CSRF: a mutation that carries no Origin/Referer at all is rejected.
+  const noOrigin = await page.request.post("/api/customers", {
+    data: { name: `CSRF No Origin ${suffix}` },
+  });
+  expect(noOrigin.status()).toBe(403);
+
+  // CSRF: a same-site form-encoded (non-JSON) body is still rejected. The
+  // origin must match the app's own host to get past the origin check, so a
+  // cross-site HTML form (which can only send form-encoded/plain bodies) is
+  // stopped by the JSON content-type requirement.
+  const origin = new URL(page.url()).origin;
   const formEncoded = await page.request.post("/api/customers", {
-    headers: { "Content-Type": "application/x-www-form-urlencoded" },
+    headers: {
+      Origin: origin,
+      "Content-Type": "application/x-www-form-urlencoded",
+    },
     data: `name=CSRF+Form+${suffix}`,
   });
   expect(formEncoded.status()).toBe(415);

@@ -1,3 +1,4 @@
+import crypto from "node:crypto";
 import type { BetterSQLite3Database } from "drizzle-orm/better-sqlite3";
 import { and, eq, sql } from "drizzle-orm";
 import * as schema from "./schema";
@@ -33,18 +34,24 @@ function imeiSeries(prefix: string, start: number, count: number): string[] {
 }
 
 /**
- * Seeds the default admin account (admin / admin, bcrypt-hashed) whenever the
- * users table is empty. The UI shows a banner until the password is changed.
+ * Seeds the first admin account whenever the users table is empty.
+ *
+ * A fresh install never ships a known default password: instead a random
+ * one-time password is generated, printed once to the server console, and
+ * stored bcrypt-hashed. The operator signs in with that password and is
+ * prompted to replace it. `usesDefaultPassword` is false for this account
+ * (the password is not a well-known literal), so nothing lingers afterwards.
  */
 export function seedAdminUser(db: Db): void {
   const existing = db.select({ count: sql<number>`count(*)` }).from(users).get();
   if (existing && Number(existing.count) > 0) return;
 
+  const generatedPassword = crypto.randomBytes(18).toString("base64url");
   const nowIso = new Date().toISOString();
   db.insert(users)
     .values({
       username: "admin",
-      passwordHash: hashPassword("admin"),
+      passwordHash: hashPassword(generatedPassword),
       role: "admin",
       isActive: true,
       createdAt: nowIso,
@@ -53,7 +60,9 @@ export function seedAdminUser(db: Db): void {
     .run();
 
   console.log(
-    "[db] seeded default admin account (username: admin, password: admin) — change it after signing in.",
+    "[db] created initial admin account — username: admin, password: " +
+      generatedPassword +
+      " (shown once; change it after signing in).",
   );
 }
 

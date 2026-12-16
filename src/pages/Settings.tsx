@@ -25,6 +25,14 @@ const PERMISSIONS: Array<{ role: string; access: string }> = [
   },
 ];
 
+/**
+ * Data-classification note: what employees can and cannot see. Employee-facing
+ * payloads mask IMEIs (last 6 digits only) and customer/supplier names, and
+ * never include prices, contact details or supplier identity.
+ */
+const EMPLOYEE_DATA_NOTE =
+  "Employees receive stock counts, masked IMEIs (last 6 digits) and a masked customer name on packing and shipment screens — never full IMEI lists, supplier identity, contact details or prices. The Inventory Search screen is the one place employees can look up a full IMEI, and it returns no financial or order-link data.";
+
 export default function Settings() {
   const { user } = useAuth();
   const { data: health, isLoading, isError } = useHealth();
@@ -194,6 +202,9 @@ export default function Settings() {
           Permissions are enforced on the server for every API request as well
           as in the navigation — changing the URL or calling the API directly
           still returns 403 when a role is not allowed.
+        </p>
+        <p className="mt-2 text-[13px] leading-relaxed text-muted-foreground">
+          {EMPLOYEE_DATA_NOTE}
         </p>
       </section>
     </div>

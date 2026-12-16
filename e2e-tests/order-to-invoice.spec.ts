@@ -1,5 +1,6 @@
 import { test, expect, type Page } from "@playwright/test";
 import { E2E_ADMIN, ensureE2eAdmin } from "./fixtures/admin";
+import { postAsPage } from "./fixtures/csrf";
 
 test.describe.configure({ timeout: 60_000 });
 
@@ -235,8 +236,9 @@ test("manager creates a customer-only order, employee scans IMEIs, manager price
 
   // ── Lock check: an invoiced order is read-only ───────────────────────────
   // Further edits to an invoiced order are rejected.
-  const lockedOrderRes = await page.request.post("/api/orders", {
-    data: { orderNumber: `${orderNumber}-DUP`, customerId: 1 },
+  const lockedOrderRes = await postAsPage(page, "/api/orders", {
+    orderNumber: `${orderNumber}-DUP`,
+    customerId: 1,
   });
   expect([400, 409]).toContain(lockedOrderRes.status());
   await page.getByRole("link", { name: `Order ${orderNumber}` }).click();
@@ -309,9 +311,9 @@ test("employee role is limited to allowed screens and API routes", async ({
     page.request.get("/api/orders").then((r) => r.status()),
     page.request.get("/api/invoices").then((r) => r.status()),
     page.request.get("/api/admin/database/tables").then((r) => r.status()),
-    page.request.post("/api/admin/database/clear", { data: {} }).then((r) => r.status()),
-    page.request.post("/api/shipments", { data: {} }).then((r) => r.status()),
-    page.request.post("/api/orders", { data: {} }).then((r) => r.status()),
+    postAsPage(page, "/api/admin/database/clear", {}).then((r) => r.status()),
+    postAsPage(page, "/api/shipments", {}).then((r) => r.status()),
+    postAsPage(page, "/api/orders", {}).then((r) => r.status()),
   ];
   for (const status of await Promise.all(forbiddenChecks)) {
     expect(status).toBe(403);
@@ -496,8 +498,9 @@ test("employee IMEI intake, shipment completion, re-activation and grouped audit
 
   const blockedDetailRes = await page.request.get(`/api/shipments/${shipmentId}`);
   expect(blockedDetailRes.status()).toBe(403);
-  const blockedIntakeRes = await page.request.post(`/api/models/${modelId}/imeis`, {
-    data: { imei: afterReactivateImei, shipmentId },
+  const blockedIntakeRes = await postAsPage(page, `/api/models/${modelId}/imeis`, {
+    imei: afterReactivateImei,
+    shipmentId,
   });
   expect(blockedIntakeRes.status()).toBe(403);
   await logout(page);
@@ -538,31 +541,29 @@ test("admin database console inspects tables and safely clears operational data"
   await page.getByRole("button", { name: "Cancel" }).click();
 
   // API: wrong confirmation phrase → 400.
-  const wrongPhrase = await page.request.post("/api/admin/database/clear", {
-    data: {
-      target: "preset",
-      preset: "packing_queue",
-      confirmation: "nope",
-      password: E2E_ADMIN.password,
-    },
+  const wrongPhrase = await postAsPage(page, "/api/admin/database/clear", {
+    target: "preset",
+    preset: "packing_queue",
+    confirmation: "nope",
+    password: E2E_ADMIN.password,
   });
   expect(wrongPhrase.status()).toBe(400);
 
   // API: clearing without re-entering the password → 400.
-  const noPassword = await page.request.post("/api/admin/database/clear", {
-    data: { target: "preset", preset: "packing_queue", confirmation: "CLEAR DATA" },
+  const noPassword = await postAsPage(page, "/api/admin/database/clear", {
+    target: "preset",
+    preset: "packing_queue",
+    confirmation: "CLEAR DATA",
   });
   expect(noPassword.status()).toBe(400);
 
   // API: protected tables → 403 TABLE_PROTECTED and logged.
   for (const table of ["users", "invoices", "audit_logs"]) {
-    const res = await page.request.post("/api/admin/database/clear", {
-      data: {
-        target: "table",
-        table,
-        confirmation: "CLEAR DATA",
-        password: E2E_ADMIN.password,
-      },
+    const res = await postAsPage(page, "/api/admin/database/clear", {
+      target: "table",
+      table,
+      confirmation: "CLEAR DATA",
+      password: E2E_ADMIN.password,
     });
     expect(res.status()).toBe(403);
     const body = (await res.json()) as { error: { code: string } };
@@ -573,13 +574,14 @@ test("admin database console inspects tables and safely clears operational data"
   const stamp = Date.now().toString();
   const suffix = stamp.slice(-6);
   const orderNumber = `DB-CLR-${suffix}`;
-  const customerRes = await page.request.post("/api/customers", {
-    data: { name: `DB Clear Customer ${suffix}` },
+  const customerRes = await postAsPage(page, "/api/customers", {
+    name: `DB Clear Customer ${suffix}`,
   });
   expect(customerRes.status()).toBe(201);
   const customer = (await customerRes.json()) as { id: number };
-  const orderRes = await page.request.post("/api/orders", {
-    data: { orderNumber, customerId: customer.id },
+  const orderRes = await postAsPage(page, "/api/orders", {
+    orderNumber,
+    customerId: customer.id,
   });
   expect(orderRes.status()).toBe(201);
   const order = (await orderRes.json()) as { id: number };
@@ -588,13 +590,11 @@ test("admin database console inspects tables and safely clears operational data"
   const usersBefore = (await (await page.request.get("/api/users?pageSize=100")).json()) as { total: number };
   const invoicesBefore = (await (await page.request.get("/api/invoices?pageSize=1")).json()) as { total: number };
 
-  const clearRes = await page.request.post("/api/admin/database/clear", {
-    data: {
-      target: "preset",
-      preset: "packing_queue",
-      confirmation: "CLEAR DATA",
-      password: E2E_ADMIN.password,
-    },
+  const clearRes = await postAsPage(page, "/api/admin/database/clear", {
+    target: "preset",
+    preset: "packing_queue",
+    confirmation: "CLEAR DATA",
+    password: E2E_ADMIN.password,
   });
   expect(clearRes.status()).toBe(200);
 

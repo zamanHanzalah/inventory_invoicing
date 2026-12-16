@@ -110,21 +110,67 @@ export function readCookie(req: Request, name: string): string | undefined {
   return undefined;
 }
 
+/** Loopback hosts used by local dev / the Playwright test harness. */
+function isLoopbackHost(host: string | undefined): boolean {
+  if (!host) return false;
+  const name = host.replace(/:\d+$/, "").toLowerCase();
+  return (
+    name === "localhost" ||
+    name.endsWith(".localhost") ||
+    name === "127.0.0.1" ||
+    name === "[::1]" ||
+    name === "::1"
+  );
+}
+
 /**
- * The cookie is marked Secure when the request arrived over TLS (directly or
- * via a terminating proxy), or when SESSION_COOKIE_SECURE=true forces it for a
- * deployment that terminates TLS in front of the app.
+ * The session cookie is marked `Secure` by default so a misconfigured TLS
+ * termination (a proxy that does not send X-Forwarded-Proto, or plain-HTTP
+ * access on a network) can never leak the token in cleartext.
+ *
+ * Two exceptions keep local development and the Playwright harness working:
+ *  - an explicit `SESSION_COOKIE_SECURE=false` opts out, and
+ *  - a request to a loopback host over plain HTTP (localhost dev only) may
+ *    omit `Secure`, since loopback traffic never leaves the machine.
+ *
+ * `secure` is the per-request TLS detection (`isSecureRequest`).
  */
-export function setSessionCookie(res: Response, token: string, secure = false): void {
-  const secureFlag = secure || process.env.SESSION_COOKIE_SECURE === "true";
+export function sessionCookieSecure(
+  secure = false,
+  req?: Request,
+): boolean {
+  if (secure) return true;
+  if (process.env.SESSION_COOKIE_SECURE === "false") return false;
+  if (req && isLoopbackHost(req.headers.host)) {
+    // Loopback-only: safe to omit Secure so http://localhost dev works.
+    const proto = req.headers["x-forwarded-proto"];
+    const value = Array.isArray(proto) ? proto[0] : proto;
+    const forwardedHttps =
+      typeof value === "string" && value.split(",")[0].trim() === "https";
+    return forwardedHttps ? true : false;
+  }
+  return true;
+}
+
+export function setSessionCookie(
+  res: Response,
+  token: string,
+  secure = false,
+  req?: Request,
+): void {
+  const secureFlag = sessionCookieSecure(secure, req);
   res.setHeader(
     "Set-Cookie",
     `${SESSION_COOKIE}=${encodeURIComponent(token)}; HttpOnly; Path=/; SameSite=Lax; Max-Age=${SESSION_TTL_SECONDS}${secureFlag ? "; Secure" : ""}`,
   );
 }
 
-export function clearSessionCookie(res: Response, secure = false): void {
-  const secureFlag = secure || process.env.SESSION_COOKIE_SECURE === "true";
+export function clearSessionCookie(
+  res: Response,
+  secure = false,
+  req?: Request,
+): void {
+  const secureFlag = sessionCookieSecure(secure, req);
   res.setHeader(
     "Set-Cookie",
     `${SESSION_COOKIE}=; HttpOnly; Path=/; SameSite=Lax; Max-Age=0${secureFlag ? "; Secure" : ""}`,
