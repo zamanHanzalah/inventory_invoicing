@@ -21,6 +21,8 @@ database.sqlite-shm
 .env
 # Gitignored copy of DATABASE_URL for the Dyad test sandbox (which skips dotfiles)
 database.env
+# Marker: one-off SQLite → Postgres data copy has run
+.sqlite-copied
 
 # Editor directories and files
 .vscode/*
