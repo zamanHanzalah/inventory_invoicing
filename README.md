@@ -1,6 +1,6 @@
 # Ledger — Phone Inventory & Invoicing
 
-A local-first inventory, invoicing and access-controlled operations system for phone wholesalers. Built with React + Vite, an Express API mounted inside the Vite dev server, and **SQLite via Drizzle ORM + better-sqlite3**.
+An inventory, invoicing and access-controlled operations system for phone wholesalers. Built with React + Vite, an Express API mounted inside the Vite dev server, and **Supabase Postgres via Drizzle ORM + `pg`**.
 
 ```
 Shipment (active → completed) → Phone models → IMEI intake → Manager plans order items → Packing (scan exact requested IMEIs) → Manager invoices (summary + IMEI manifest)
@@ -13,19 +13,20 @@ npm install
 npm run dev        # http://localhost:8080 — UI + API in one process
 ```
 
-- Data lives in **`./database.sqlite`** (git-ignored).
-- On first run the database is migrated and seeded with demo data (1 supplier, 1 customer, 1 shipment, 3 phone models, 12 IMEIs and one draft order) and a default admin account: **`admin` / `admin`**. The UI shows a banner until the password is changed.
+- Data lives in **Supabase Postgres** — set `DATABASE_URL` in `.env` (git-ignored).
+- On first run the schema is created and seeded with demo data (1 supplier, 1 customer, 1 shipment, 3 phone models, 12 IMEIs and one draft order) and an admin account with a **random one-time password** printed once to the server console. The UI shows a banner until the password is changed.
 - **`SESSION_SECRET`** signs the session cookie. Put it in `.env` (git-ignored; see `.env` in the project root). Without it the server falls back to a random per-process secret and reports `ephemeral` on the Settings screen.
 
 > The API is mounted by a Vite plugin (`server/api/plugin.ts`) and is only available through the dev server. `vite build` produces the static UI bundle, not a standalone server.
+>
+> `./database.sqlite` (plus `-wal`/`-shm`) is the pre-migration SQLite backup, kept on disk but no longer read by the app.
 
 ### Scripts
 
 | Script | What it does |
 |---|---|
-| `npm run dev` | Starts the Vite dev server with the `/api` Express routes and SQLite attached |
+| `npm run dev` | Starts the Vite dev server with the `/api` Express routes and Postgres attached |
 | `npm run db:generate` | `drizzle-kit generate` — writes a new SQL migration if `server/db/schema.ts` changed |
-| `npm run db:check` | Raw-SQL constraint test built from the real migration files (constraints + append-only/immutable triggers) |
 | `npm run build` | Production build of the UI |
 | `npm run lint` | ESLint |
 | `npm test` | Playwright e2e tests (`e2e-tests/`) |
@@ -62,7 +63,7 @@ Schema: `server/db/schema.ts` · Migrations: `drizzle/` · Config: `drizzle.conf
 | `invoices` | Immutable invoice record per order: sequential `INV-YYYYMMDD-NNN` number, units, grand total |
 | `audit_logs` | Append-only audit trail with user, action, entity and JSON details |
 
-**Constraints (enforced in SQLite, mirrored by the API and the forms):**
+**Constraints (enforced in Postgres, mirrored by the API and the forms):**
 
 - `customers` / `suppliers`: non-empty name; optional email must look like an address
 - `shipments`: valid date; supplier FK; `status IN ('active','completed')` (defaults to `active`)
@@ -74,11 +75,11 @@ Schema: `server/db/schema.ts` · Migrations: `drizzle/` · Config: `drizzle.conf
 - `order_items`: `quantity > 0`; `unit_price > 0 AND <= 10000`; unique `(order_id, phone_model_id)`
 - `invoices`: unique `order_id`, unique invoice number, `total_units > 0`, `grand_total >= 0`; triggers block UPDATE/DELETE
 - `audit_logs`: non-empty action; triggers block UPDATE/DELETE
-- All foreign keys enforced (`PRAGMA foreign_keys = ON`), indexes on FKs, status columns, timestamps.
+- All foreign keys enforced, indexes on FKs, status columns, timestamps.
 
 ### Migrations
 
-Migrations are applied automatically on every dev-server boot (`server/db/migrations.ts`). New migrations for schema changes are generated on boot (`drizzle/NNNN_auto.sql`). `drizzle/0001_customers_auth.sql` is a hand-authored data-preserving migration: it adds the new tables/triggers, backfills `customers`/`suppliers` from legacy order/shipment name columns, rebuilds `orders`/`shipments` with foreign keys, and keeps all existing rows. Legacy invoiced orders without an invoice record get one backfilled on boot. `drizzle/0002_auto.sql` is an additive migration that adds the `shipments.status` column (default `active`), its check constraint and index while preserving existing shipments.
+The Postgres schema is applied automatically on every dev-server boot (`server/db/migrations.ts`): one idempotent DDL payload that creates the tables, check constraints, indexes, the `invoices_immutable()` / `audit_logs_append_only()` trigger functions and their triggers, and enables RLS on every table. Replaying it is safe. A schema change means editing both `server/db/schema.ts` and that DDL; `npm run db:generate` (`drizzle-kit generate`, Postgres dialect) can still produce a SQL diff if you want one.
 
 ## Workflow rules
 
@@ -183,7 +184,7 @@ Errors are uniform: `{ "error": { "code", "message", "field"?, "fields"? } }`. V
 
 ```
 drizzle/                 SQL migrations + snapshots (0001 is data-preserving hand-authored)
-scripts/db-check.mjs     raw SQLite constraint + trigger smoke test
+server/db/migrations.ts  applied idempotent Postgres DDL + triggers (runs on every boot)
 e2e-tests/               Playwright specs (critical journey, RBAC, shipment lifecycle, navigation)
 server/
   auth/                  bcrypt passwords, signed session cookies
@@ -199,4 +200,4 @@ src/
 
 ## Resetting the data
 
-Admins can clear operational data safely from the **Database** page (typed `CLEAR DATA` confirmation) — users, invoices and audit logs are always preserved. To start from a completely blank database, stop the dev server, delete `database.sqlite` (plus any `-wal` / `-shm` files next to it), and start again. The schema is re-migrated from scratch and demo data plus the default admin are re-seeded automatically.
+Admins can clear operational data safely from the **Database** page (typed `CLEAR DATA` confirmation) — users, invoices and audit logs are always preserved. The database tables live in Supabase Postgres; the schema is re-applied (idempotent) on every boot, and demo data plus a fresh admin with a one-time password are seeded when the tables are empty.

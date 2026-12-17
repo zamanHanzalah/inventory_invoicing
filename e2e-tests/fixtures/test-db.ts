@@ -1,6 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { Pool } from "pg";
+import { normalizeDatabaseUrl } from "../../server/db/connectionUrl";
 
 /**
  * Loads DATABASE_URL from the project's .env file when the test runner process
@@ -8,22 +9,24 @@ import { Pool } from "pg";
  */
 function readDatabaseUrl(): string {
   if (process.env.DATABASE_URL) return process.env.DATABASE_URL;
-  try {
-    const text = fs.readFileSync(path.resolve(process.cwd(), ".env"), "utf8");
-    for (const line of text.split("\n")) {
-      const trimmed = line.trim();
-      if (!trimmed || trimmed.startsWith("#")) continue;
-      const eq = trimmed.indexOf("=");
-      if (eq === -1) continue;
-      if (trimmed.slice(0, eq).trim() !== "DATABASE_URL") continue;
-      const value = trimmed.slice(eq + 1).trim().replace(/^["']|["']$/g, "");
-      if (value) {
-        process.env.DATABASE_URL = value;
-        return value;
+  for (const filename of [".env", "database.env"]) {
+    try {
+      const text = fs.readFileSync(path.resolve(process.cwd(), filename), "utf8");
+      for (const line of text.split("\n")) {
+        const trimmed = line.trim();
+        if (!trimmed || trimmed.startsWith("#")) continue;
+        const eq = trimmed.indexOf("=");
+        if (eq === -1) continue;
+        if (trimmed.slice(0, eq).trim() !== "DATABASE_URL") continue;
+        const value = trimmed.slice(eq + 1).trim().replace(/^["']|["']$/g, "");
+        if (value) {
+          process.env.DATABASE_URL = value;
+          return value;
+        }
       }
+    } catch {
+      // Missing file — try the next candidate.
     }
-  } catch {
-    // Fall through to the explicit error below.
   }
   throw new Error(
     "DATABASE_URL is not set. Add your Supabase Postgres connection string to .env.",
@@ -42,7 +45,7 @@ let pool: Pool | null = null;
 
 export function testPool(): Pool {
   if (!pool) {
-    const url = readDatabaseUrl();
+    const url = normalizeDatabaseUrl(readDatabaseUrl());
     pool = new Pool({
       connectionString: url,
       ssl: /\bsslmode=disable\b/.test(url)
