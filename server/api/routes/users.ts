@@ -65,7 +65,7 @@ function safeUser(user: {
   };
 }
 
-usersRouter.get("/users", (req, res) => {
+usersRouter.get("/users", async (req, res) => {
   const list = parseListQuery(req);
   const roleRaw = firstString(req.query.role).trim();
   const statusRaw = firstString(req.query.status).trim();
@@ -94,13 +94,13 @@ usersRouter.get("/users", (req, res) => {
     "asc",
   );
 
-  const totalRow = db
+  const totalRows = await db
     .select({ count: sql<number>`count(*)` })
     .from(users)
-    .where(filters)
-    .get();
+    .where(filters);
+  const totalRow = totalRows[0];
 
-  const items = db
+  const items = await db
     .select({
       id: users.id,
       username: users.username,
@@ -113,13 +113,12 @@ usersRouter.get("/users", (req, res) => {
     .where(filters)
     .orderBy(sort.dir === "asc" ? asc(sort.column) : desc(sort.column), asc(users.id))
     .limit(list.pageSize)
-    .offset(offsetOf(list))
-    .all();
+    .offset(offsetOf(list));
 
   res.json(paged(items, Number(totalRow?.count ?? 0), list));
 });
 
-usersRouter.post("/users", (req, res) => {
+usersRouter.post("/users", async (req, res) => {
   const actor = currentUser(req);
   const input = parseBody(userCreateInputSchema, req.body);
   if (input.role === "admin") {
@@ -127,30 +126,31 @@ usersRouter.post("/users", (req, res) => {
   }
   const username = input.username.trim();
 
-  const existing = db
+  const existingRows = await db
     .select({ id: users.id })
     .from(users)
-    .where(sql`lower(${users.username}) = ${username.toLowerCase()}`)
-    .get();
+    .where(sql`lower(${users.username}) = ${username.toLowerCase()}`);
+  const existing = existingRows[0];
   if (existing) {
     throw conflict("That username is already taken.", "USERNAME_TAKEN", "username");
   }
 
   const now = new Date().toISOString();
-  const created = db
-    .insert(users)
-    .values({
-      username,
-      passwordHash: hashPassword(input.password),
-      role: input.role,
-      isActive: true,
-      createdAt: now,
-      updatedAt: now,
-    })
-    .returning()
-    .get();
+  const created = (
+    await db
+      .insert(users)
+      .values({
+        username,
+        passwordHash: hashPassword(input.password),
+        role: input.role,
+        isActive: true,
+        createdAt: now,
+        updatedAt: now,
+      })
+      .returning()
+  )[0];
 
-  logAudit({
+  void logAudit({
     userId: actor.id,
     action: "user.create",
     entityType: "user",
@@ -160,17 +160,16 @@ usersRouter.post("/users", (req, res) => {
   res.status(201).json(safeUser(created));
 });
 
-usersRouter.patch("/users/:id", (req, res) => {
+usersRouter.patch("/users/:id", async (req, res) => {
   const actor = currentUser(req);
   const id = parseId(req.params.id, "user id");
-  const target = db.select().from(users).where(eq(users.id, id)).get();
+  const target = (await db.select().from(users).where(eq(users.id, id)))[0];
   if (!target) throw notFound("User not found.", "USER_NOT_FOUND");
 
   const input = parseBody(userUpdateInputSchema, req.body);
   const nextRole = input.role ?? target.role;
   const nextActive = input.isActive ?? target.isActive;
 
-  // Non-admins may not touch an existing admin row, nor promote anyone to admin.
   if (target.role === "admin" && actor.role !== "admin") {
     assertCanManageAdminAccounts(req, "modify_admin");
   }
@@ -188,11 +187,11 @@ usersRouter.patch("/users/:id", (req, res) => {
   const losesAdmin =
     target.role === "admin" && target.isActive && (nextRole !== "admin" || !nextActive);
   if (losesAdmin) {
-    const admins = db
+    const adminsRows = await db
       .select({ count: sql<number>`count(*)` })
       .from(users)
-      .where(and(eq(users.role, "admin"), eq(users.isActive, true)))
-      .get();
+      .where(and(eq(users.role, "admin"), eq(users.isActive, true)));
+    const admins = adminsRows[0];
     if (Number(admins?.count ?? 0) <= 1) {
       throw badRequest(
         "At least one active admin account must remain.",
@@ -201,15 +200,16 @@ usersRouter.patch("/users/:id", (req, res) => {
     }
   }
 
-  const updated = db
-    .update(users)
-    .set({ role: nextRole, isActive: nextActive, updatedAt: new Date().toISOString() })
-    .where(eq(users.id, id))
-    .returning()
-    .get();
+  const updated = (
+    await db
+      .update(users)
+      .set({ role: nextRole, isActive: nextActive, updatedAt: new Date().toISOString() })
+      .where(eq(users.id, id))
+      .returning()
+  )[0];
 
   if (nextRole !== target.role) {
-    logAudit({
+    void logAudit({
       userId: actor.id,
       action: "user.role_change",
       entityType: "user",
@@ -218,7 +218,7 @@ usersRouter.patch("/users/:id", (req, res) => {
     });
   }
   if (nextActive !== target.isActive) {
-    logAudit({
+    void logAudit({
       userId: actor.id,
       action: "user.update",
       entityType: "user",
@@ -230,13 +230,12 @@ usersRouter.patch("/users/:id", (req, res) => {
   res.json(safeUser(updated));
 });
 
-usersRouter.post("/users/:id/password", (req, res) => {
+usersRouter.post("/users/:id/password", async (req, res) => {
   const actor = currentUser(req);
   const id = parseId(req.params.id, "user id");
-  const target = db.select().from(users).where(eq(users.id, id)).get();
+  const target = (await db.select().from(users).where(eq(users.id, id)))[0];
   if (!target) throw notFound("User not found.", "USER_NOT_FOUND");
 
-  // Resetting an admin's password is admin-only (prevents admin takeover).
   if (target.role === "admin" && actor.role !== "admin") {
     assertCanManageAdminAccounts(req, "reset_admin_password");
   }
@@ -248,12 +247,12 @@ usersRouter.post("/users/:id/password", (req, res) => {
   }
 
   const input = parseBody(userPasswordInputSchema, req.body);
-  db.update(users)
+  await db
+    .update(users)
     .set({ passwordHash: hashPassword(input.password), updatedAt: new Date().toISOString() })
-    .where(eq(users.id, id))
-    .run();
+    .where(eq(users.id, id));
 
-  logAudit({
+  void logAudit({
     userId: actor.id,
     action: "user.password_reset",
     entityType: "user",

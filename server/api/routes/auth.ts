@@ -26,21 +26,11 @@ export const authRouter = Router();
 
 /** Per-account lockout: a single account is locked regardless of source IP. */
 const MAX_ATTEMPTS = 5;
-/**
- * Per-IP backstop: much looser than the account limit so a shared office IP
- * (or a device behind one NAT) is never locked out by a few bad passwords,
- * while password spraying across many usernames is still throttled.
- */
 const MAX_IP_ATTEMPTS = 20;
 const WINDOW_MS = 15 * 60 * 1000;
 const MAX_TRACKED_KEYS = 10_000;
 
 type Attempt = { count: number; resetAt: number };
-/**
- * Failure counters keyed separately by username and by source IP, so a single
- * account is locked out regardless of how many IPs an attacker rotates, and a
- * single IP cannot be used to spray many usernames.
- */
 const attempts = new Map<string, Attempt>();
 const lastPruneAt = { value: 0 };
 
@@ -52,7 +42,6 @@ function pruneExpired(nowMs: number, force = false): void {
   for (const [key, entry] of attempts) {
     if (entry.resetAt <= nowMs) attempts.delete(key);
   }
-  // Hard cap so the map can never grow without bound.
   while (attempts.size > MAX_TRACKED_KEYS) {
     const oldest = attempts.keys().next();
     if (oldest.done) break;
@@ -84,17 +73,16 @@ function publicUser(user: User) {
     username: user.username,
     role: user.role,
     isActive: user.isActive,
-    // A fresh install no longer seeds a well-known password (see server/db/seed.ts),
-    // so there is no lingering "default credential" state to flag.
     usesDefaultPassword: false,
   };
 }
 
-function loadUser(id: number): User | undefined {
-  return db.select().from(users).where(eq(users.id, id)).get();
+async function loadUser(id: number): Promise<User | undefined> {
+  const rows = await db.select().from(users).where(eq(users.id, id));
+  return rows[0];
 }
 
-authRouter.post("/auth/login", (req, res) => {
+authRouter.post("/auth/login", async (req, res) => {
   const input = parseBody(loginInputSchema, req.body);
   const username = input.username.trim();
   const ip = req.ip ?? "unknown";
@@ -105,7 +93,7 @@ authRouter.post("/auth/login", (req, res) => {
   pruneExpired(nowMs);
 
   if (isLimited(userKey, MAX_ATTEMPTS, nowMs) || isLimited(ipKey, MAX_IP_ATTEMPTS, nowMs)) {
-    logAudit({
+    void logAudit({
       action: "login_rate_limited",
       entityType: "auth",
       entityId: username,
@@ -118,7 +106,7 @@ authRouter.post("/auth/login", (req, res) => {
     );
   }
 
-  const user = db.select().from(users).where(eq(users.username, username)).get();
+  const user = (await db.select().from(users).where(eq(users.username, username)))[0];
   const passwordOk = verifyPassword(
     input.password,
     user ? user.passwordHash : DUMMY_HASH,
@@ -127,7 +115,7 @@ authRouter.post("/auth/login", (req, res) => {
   if (!user || !passwordOk || !user.isActive) {
     recordFailure(userKey, nowMs);
     recordFailure(ipKey, nowMs);
-    logAudit({
+    void logAudit({
       userId: user?.id ?? null,
       action: "login_failed",
       entityType: "auth",
@@ -142,17 +130,13 @@ authRouter.post("/auth/login", (req, res) => {
   }
 
   attempts.delete(userKey);
-  // The per-IP bucket is shared across every account behind one NAT/office IP.
-  // Never clear it here: otherwise any single successful login (including an
-  // attacker's own low-privilege account) would wipe the IP-wide failure
-  // count and re-open password spraying. It expires on its own window instead.
   setSessionCookie(
     res,
     createSessionToken(user.id, user.passwordHash),
     isSecureRequest(req),
     req,
   );
-  logAudit({
+  void logAudit({
     userId: user.id,
     action: "login",
     entityType: "auth",
@@ -162,10 +146,10 @@ authRouter.post("/auth/login", (req, res) => {
   res.json(publicUser(user));
 });
 
-authRouter.post("/auth/logout", (req, res) => {
-  const user = resolveSessionUser(req);
+authRouter.post("/auth/logout", async (req, res) => {
+  const user = await resolveSessionUser(req);
   if (user) {
-    logAudit({
+    void logAudit({
       userId: user.id,
       action: "logout",
       entityType: "auth",
@@ -177,17 +161,17 @@ authRouter.post("/auth/logout", (req, res) => {
   res.json({ ok: true });
 });
 
-authRouter.get("/auth/me", requireAuth, (req, res) => {
+authRouter.get("/auth/me", requireAuth, async (req, res) => {
   const actor = currentUser(req);
-  const user = loadUser(actor.id);
+  const user = await loadUser(actor.id);
   if (!user) throw new AppError(401, "UNAUTHENTICATED", "Please sign in to continue.");
   res.json(publicUser(user));
 });
 
-authRouter.post("/auth/change-password", requireAuth, (req, res) => {
+authRouter.post("/auth/change-password", requireAuth, async (req, res) => {
   const actor = currentUser(req);
   const input = parseBody(changePasswordInputSchema, req.body);
-  const user = loadUser(actor.id);
+  const user = await loadUser(actor.id);
   if (!user) throw new AppError(401, "UNAUTHENTICATED", "Please sign in to continue.");
 
   if (!verifyPassword(input.currentPassword, user.passwordHash)) {
@@ -196,10 +180,10 @@ authRouter.post("/auth/change-password", requireAuth, (req, res) => {
 
   const nowIso = new Date().toISOString();
   const passwordHash = hashPassword(input.newPassword);
-  db.update(users)
+  await db
+    .update(users)
     .set({ passwordHash, updatedAt: nowIso })
-    .where(eq(users.id, user.id))
-    .run();
+    .where(eq(users.id, user.id));
 
   const updated = { ...user, passwordHash, updatedAt: nowIso };
   setSessionCookie(
@@ -208,7 +192,7 @@ authRouter.post("/auth/change-password", requireAuth, (req, res) => {
     isSecureRequest(req),
     req,
   );
-  logAudit({
+  void logAudit({
     userId: user.id,
     action: "user.password_change",
     entityType: "user",

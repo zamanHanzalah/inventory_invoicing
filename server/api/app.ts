@@ -1,7 +1,5 @@
-import path from "node:path";
 import express from "express";
-import { sql } from "drizzle-orm";
-import { DB_PATH, db } from "../db/client";
+import { pool } from "../db/client";
 import { migrationCount } from "../db/migrations";
 import { sessionSecretSource } from "../auth/session";
 import { errorHandler } from "./errors";
@@ -48,17 +46,17 @@ export function createApiApp() {
     next();
   });
 
-  app.get("/health", (req, res) => {
+  app.get("/health", async (req, res) => {
     let ok = true;
     try {
-      db.get(sql`select 1`);
+      await pool.query("select 1");
     } catch (error) {
       ok = false;
       console.error("[api] health check failed:", error);
     }
 
     // Unauthenticated callers get a bare status flag — never error text.
-    const actor = resolveSessionUser(req);
+    const actor = await resolveSessionUser(req);
     if (!actor || actor.role !== "admin") {
       res.status(ok ? 200 : 500).json({ ok });
       return;
@@ -66,7 +64,7 @@ export function createApiApp() {
 
     res.status(ok ? 200 : 500).json({
       ok,
-      database: path.basename(DB_PATH),
+      database: "supabase-postgres",
       migrations: migrationCount(),
       sessionSecret: sessionSecretSource(),
     });

@@ -7,24 +7,23 @@ import { currentUser, requireAuth } from "../middleware/auth";
 
 export const statsRouter = Router();
 
-statsRouter.get("/stats", requireAuth, (req, res) => {
+statsRouter.get("/stats", requireAuth, async (req, res) => {
   const actor = currentUser(req);
   const isManager = actor.role === "admin" || actor.role === "manager";
 
-  const stock = db
+  const stockRows = await db
     .select({
       inStock: sql<number>`coalesce(sum(case when status = 'in_stock' then 1 else 0 end), 0)`,
       sold: sql<number>`coalesce(sum(case when status = 'sold' then 1 else 0 end), 0)`,
     })
-    .from(inventoryItems)
-    .get();
+    .from(inventoryItems);
+  const stock = stockRows[0];
 
   const orderCounts = { draft: 0, packed: 0, invoiced: 0 };
-  const rows = db
+  const rows = await db
     .select({ status: orders.status, count: sql<number>`count(*)` })
     .from(orders)
-    .groupBy(orders.status)
-    .all();
+    .groupBy(orders.status);
   for (const row of rows) {
     if (row.status in orderCounts) {
       orderCounts[row.status as keyof typeof orderCounts] = Number(row.count);
@@ -34,11 +33,11 @@ statsRouter.get("/stats", requireAuth, (req, res) => {
   // Employees get a limited work summary: no sales, financial totals or
   // management-oriented counts.
   if (!isManager) {
-    const activeShipments = db
+    const activeRows = await db
       .select({ count: sql<number>`count(*)` })
       .from(shipments)
-      .where(eq(shipments.status, "active"))
-      .get();
+      .where(eq(shipments.status, "active"));
+    const activeShipments = activeRows[0];
     res.json({
       inStock: Number(stock?.inStock ?? 0),
       activeShipments: Number(activeShipments?.count ?? 0),
@@ -47,19 +46,19 @@ statsRouter.get("/stats", requireAuth, (req, res) => {
     return;
   }
 
-  const invoicedValue = db
+  const invoicedRows = await db
     .select({
       value: sql<number>`coalesce(sum(${orderItems.quantity} * ${orderItems.unitPrice}), 0)`,
     })
     .from(orderItems)
     .innerJoin(orders, eq(orders.id, orderItems.orderId))
-    .where(eq(orders.status, "invoiced"))
-    .get();
+    .where(eq(orders.status, "invoiced"));
+  const invoicedValue = invoicedRows[0];
 
-  const shipmentRow = db
+  const shipmentRows = await db
     .select({ count: sql<number>`count(*)` })
-    .from(shipments)
-    .get();
+    .from(shipments);
+  const shipmentRow = shipmentRows[0];
 
   res.json({
     inStock: Number(stock?.inStock ?? 0),

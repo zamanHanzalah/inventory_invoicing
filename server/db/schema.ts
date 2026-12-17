@@ -1,26 +1,32 @@
 import { sql } from "drizzle-orm";
 import {
+  boolean,
   check,
+  doublePrecision,
   index,
   integer,
-  real,
-  sqliteTable,
+  pgTable,
+  serial,
   text,
   uniqueIndex,
-} from "drizzle-orm/sqlite-core";
+} from "drizzle-orm/pg-core";
 
 /**
- * SQLite schema for the inventory + invoicing system.
+ * Postgres (Supabase) schema for the inventory + invoicing system.
  *
- * The CHECK / UNIQUE / FOREIGN KEY constraints here are the last line of defence:
- * the same rules are validated in the UI (src/lib/validation.ts) and on the API.
- * Check bodies are written as raw SQL fragments so drizzle-kit emits them verbatim.
+ * Timestamps are stored as ISO-8601 `text` strings (the same values the app
+ * has always written) so date handling and sorting stay byte-for-byte
+ * comparable with the previous SQLite store.
+ *
+ * The CHECK / UNIQUE / FOREIGN KEY constraints here are the last line of
+ * defence: the same rules are validated in the UI (src/lib/validation.ts) and
+ * on the API.
  */
 
-export const suppliers = sqliteTable(
+export const suppliers = pgTable(
   "suppliers",
   {
-    id: integer("id").primaryKey({ autoIncrement: true }),
+    id: serial("id").primaryKey(),
     name: text("name").notNull(),
     contactPerson: text("contact_person"),
     phone: text("phone"),
@@ -36,15 +42,15 @@ export const suppliers = sqliteTable(
     check("suppliers_name_not_empty", sql`length(trim(name)) > 0`),
     check(
       "suppliers_email_format",
-      sql`email IS NULL OR trim(email) = '' OR email GLOB '*@*.*'`,
+      sql`email IS NULL OR trim(email) = '' OR email ~ '^[^@]+@[^@]+\\.[^@]+$'`,
     ),
   ],
 );
 
-export const customers = sqliteTable(
+export const customers = pgTable(
   "customers",
   {
-    id: integer("id").primaryKey({ autoIncrement: true }),
+    id: serial("id").primaryKey(),
     name: text("name").notNull(),
     contactPerson: text("contact_person"),
     phone: text("phone"),
@@ -60,37 +66,34 @@ export const customers = sqliteTable(
     check("customers_name_not_empty", sql`length(trim(name)) > 0`),
     check(
       "customers_email_format",
-      sql`email IS NULL OR trim(email) = '' OR email GLOB '*@*.*'`,
+      sql`email IS NULL OR trim(email) = '' OR email ~ '^[^@]+@[^@]+\\.[^@]+$'`,
     ),
   ],
 );
 
-export const users = sqliteTable(
+export const users = pgTable(
   "users",
   {
-    id: integer("id").primaryKey({ autoIncrement: true }),
+    id: serial("id").primaryKey(),
     username: text("username").notNull().unique(),
     passwordHash: text("password_hash").notNull(),
     role: text("role").notNull().default("employee"),
-    isActive: integer("is_active", { mode: "boolean" }).notNull().default(true),
+    isActive: boolean("is_active").notNull().default(true),
     createdAt: text("created_at").notNull(),
     updatedAt: text("updated_at").notNull(),
   },
   (table) => [
     index("users_role_idx").on(table.role),
-    check(
-      "users_role_valid",
-      sql`role IN ('admin','manager','employee')`,
-    ),
+    check("users_role_valid", sql`role IN ('admin','manager','employee')`),
     check("users_username_not_empty", sql`length(trim(username)) > 0`),
     check("users_password_not_empty", sql`length(password_hash) > 0`),
   ],
 );
 
-export const shipments = sqliteTable(
+export const shipments = pgTable(
   "shipments",
   {
-    id: integer("id").primaryKey({ autoIncrement: true }),
+    id: serial("id").primaryKey(),
     shipmentDate: text("shipment_date").notNull(),
     supplierId: integer("supplier_id")
       .notNull()
@@ -103,12 +106,9 @@ export const shipments = sqliteTable(
     index("shipments_status_idx").on(table.status),
     check(
       "shipments_date_format",
-      sql`shipment_date GLOB '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]'`,
+      sql`shipment_date ~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}$'`,
     ),
-    check(
-      "shipments_status_valid",
-      sql`status IN ('active','completed')`,
-    ),
+    check("shipments_status_valid", sql`status IN ('active','completed')`),
   ],
 );
 
@@ -117,10 +117,10 @@ export const shipments = sqliteTable(
  * a shipment (POST /shipments/:id/models) and reused by name across shipments,
  * inventory and orders. Selling prices live only on order_items.
  */
-export const phoneModels = sqliteTable(
+export const phoneModels = pgTable(
   "phone_models",
   {
-    id: integer("id").primaryKey({ autoIncrement: true }),
+    id: serial("id").primaryKey(),
     modelName: text("model_name").notNull(),
     createdAt: text("created_at").notNull(),
   },
@@ -134,10 +134,10 @@ export const phoneModels = sqliteTable(
 );
 
 /** Which phone types were received on each shipment (many-to-many link). */
-export const shipmentPhoneModels = sqliteTable(
+export const shipmentPhoneModels = pgTable(
   "shipment_phone_models",
   {
-    id: integer("id").primaryKey({ autoIncrement: true }),
+    id: serial("id").primaryKey(),
     shipmentId: integer("shipment_id")
       .notNull()
       .references(() => shipments.id, { onDelete: "cascade", onUpdate: "cascade" }),
@@ -145,7 +145,7 @@ export const shipmentPhoneModels = sqliteTable(
       .notNull()
       .references(() => phoneModels.id, { onDelete: "cascade", onUpdate: "cascade" }),
     /** Buy cost per unit for this phone type on this shipment (nullable for legacy rows). */
-    cost: real("cost"),
+    cost: doublePrecision("cost"),
     createdAt: text("created_at").notNull(),
   },
   (table) => [
@@ -158,10 +158,10 @@ export const shipmentPhoneModels = sqliteTable(
   ],
 );
 
-export const orders = sqliteTable(
+export const orders = pgTable(
   "orders",
   {
-    id: integer("id").primaryKey({ autoIncrement: true }),
+    id: serial("id").primaryKey(),
     orderNumber: text("order_number").notNull().unique(),
     customerId: integer("customer_id")
       .notNull()
@@ -179,17 +179,17 @@ export const orders = sqliteTable(
   ],
 );
 
-export const invoices = sqliteTable(
+export const invoices = pgTable(
   "invoices",
   {
-    id: integer("id").primaryKey({ autoIncrement: true }),
+    id: serial("id").primaryKey(),
     orderId: integer("order_id")
       .notNull()
       .unique()
       .references(() => orders.id, { onDelete: "restrict", onUpdate: "cascade" }),
     invoiceNumber: text("invoice_number").notNull().unique(),
     totalUnits: integer("total_units").notNull(),
-    grandTotal: real("grand_total").notNull(),
+    grandTotal: doublePrecision("grand_total").notNull(),
     createdAt: text("created_at").notNull(),
     createdBy: integer("created_by").references(() => users.id, {
       onDelete: "set null",
@@ -204,10 +204,10 @@ export const invoices = sqliteTable(
   ],
 );
 
-export const inventoryItems = sqliteTable(
+export const inventoryItems = pgTable(
   "inventory_items",
   {
-    id: integer("id").primaryKey({ autoIncrement: true }),
+    id: serial("id").primaryKey(),
     phoneModelId: integer("phone_model_id")
       .notNull()
       .references(() => phoneModels.id, { onDelete: "restrict", onUpdate: "cascade" }),
@@ -216,7 +216,7 @@ export const inventoryItems = sqliteTable(
     receivedAt: text("received_at").notNull(),
     soldAt: text("sold_at"),
     /** Snapshot of the unit's buy cost at scan time (nullable for legacy rows). */
-    cost: real("cost"),
+    cost: doublePrecision("cost"),
     /** The shipment this IMEI actually arrived on (nullable for legacy rows). */
     shipmentId: integer("shipment_id").references(() => shipments.id, {
       onDelete: "set null",
@@ -234,7 +234,7 @@ export const inventoryItems = sqliteTable(
     index("inventory_items_shipment_idx").on(table.shipmentId),
     check(
       "inventory_items_imei_format",
-      sql`length(imei) = 15 AND imei NOT GLOB '*[^0-9]*'`,
+      sql`length(imei) = 15 AND imei ~ '^[0-9]{15}$'`,
     ),
     check("inventory_items_status_valid", sql`status IN ('in_stock','sold')`),
     check(
@@ -244,10 +244,10 @@ export const inventoryItems = sqliteTable(
   ],
 );
 
-export const orderItems = sqliteTable(
+export const orderItems = pgTable(
   "order_items",
   {
-    id: integer("id").primaryKey({ autoIncrement: true }),
+    id: serial("id").primaryKey(),
     orderId: integer("order_id")
       .notNull()
       .references(() => orders.id, { onDelete: "cascade", onUpdate: "cascade" }),
@@ -255,7 +255,7 @@ export const orderItems = sqliteTable(
       .notNull()
       .references(() => phoneModels.id, { onDelete: "restrict", onUpdate: "cascade" }),
     quantity: integer("quantity").notNull(),
-    unitPrice: real("unit_price").notNull(),
+    unitPrice: doublePrecision("unit_price").notNull(),
   },
   (table) => [
     index("order_items_order_idx").on(table.orderId),
@@ -264,17 +264,14 @@ export const orderItems = sqliteTable(
       table.phoneModelId,
     ),
     check("order_items_quantity_positive", sql`quantity > 0`),
-    check(
-      "order_items_price_range",
-      sql`unit_price > 0 AND unit_price <= 10000`,
-    ),
+    check("order_items_price_range", sql`unit_price > 0 AND unit_price <= 10000`),
   ],
 );
 
-export const auditLogs = sqliteTable(
+export const auditLogs = pgTable(
   "audit_logs",
   {
-    id: integer("id").primaryKey({ autoIncrement: true }),
+    id: serial("id").primaryKey(),
     userId: integer("user_id").references(() => users.id, {
       onDelete: "set null",
       onUpdate: "cascade",

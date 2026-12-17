@@ -21,7 +21,7 @@ export const suppliersRouter = Router();
 // Suppliers are entirely admin/manager territory.
 suppliersRouter.use("/suppliers", requireAuth, requireManager);
 
-suppliersRouter.get("/suppliers", (req, res) => {
+suppliersRouter.get("/suppliers", async (req, res) => {
   const list = parseListQuery(req);
   const filters = combine([
     textMatch(list.q, [
@@ -42,36 +42,36 @@ suppliersRouter.get("/suppliers", (req, res) => {
     "asc",
   );
 
-  const totalRow = db
+  const totalRows = await db
     .select({ count: sql<number>`count(*)` })
     .from(suppliers)
-    .where(filters)
-    .get();
-  const items = db
+    .where(filters);
+  const totalRow = totalRows[0];
+  const items = await db
     .select()
     .from(suppliers)
     .where(filters)
     .orderBy(sort.dir === "asc" ? asc(sort.column) : desc(sort.column), asc(suppliers.id))
     .limit(list.pageSize)
-    .offset(offsetOf(list))
-    .all();
+    .offset(offsetOf(list));
 
   res.json(paged(items, Number(totalRow?.count ?? 0), list));
 });
 
-suppliersRouter.post("/suppliers", (req, res) => {
+suppliersRouter.post("/suppliers", async (req, res) => {
   const actor = currentUser(req);
   const input = parseBody(supplierInputSchema, req.body);
   const data = normalizePartyInput(input);
   const now = new Date().toISOString();
 
-  const created = db
-    .insert(suppliers)
-    .values({ ...data, createdAt: now, updatedAt: now })
-    .returning()
-    .get();
+  const created = (
+    await db
+      .insert(suppliers)
+      .values({ ...data, createdAt: now, updatedAt: now })
+      .returning()
+  )[0];
 
-  logAudit({
+  void logAudit({
     userId: actor.id,
     action: "supplier.create",
     entityType: "supplier",
@@ -81,22 +81,23 @@ suppliersRouter.post("/suppliers", (req, res) => {
   res.status(201).json(created);
 });
 
-suppliersRouter.patch("/suppliers/:id", (req, res) => {
+suppliersRouter.patch("/suppliers/:id", async (req, res) => {
   const actor = currentUser(req);
   const id = parseId(req.params.id, "supplier id");
-  const existing = db.select().from(suppliers).where(eq(suppliers.id, id)).get();
+  const existing = (await db.select().from(suppliers).where(eq(suppliers.id, id)))[0];
   if (!existing) throw notFound("Supplier not found.", "SUPPLIER_NOT_FOUND");
 
   const input = parseBody(supplierInputSchema, req.body);
   const data = normalizePartyInput(input);
-  const updated = db
-    .update(suppliers)
-    .set({ ...data, updatedAt: new Date().toISOString() })
-    .where(eq(suppliers.id, id))
-    .returning()
-    .get();
+  const updated = (
+    await db
+      .update(suppliers)
+      .set({ ...data, updatedAt: new Date().toISOString() })
+      .where(eq(suppliers.id, id))
+      .returning()
+  )[0];
 
-  logAudit({
+  void logAudit({
     userId: actor.id,
     action: "supplier.update",
     entityType: "supplier",
@@ -106,17 +107,17 @@ suppliersRouter.patch("/suppliers/:id", (req, res) => {
   res.json(updated);
 });
 
-suppliersRouter.delete("/suppliers/:id", (req, res) => {
+suppliersRouter.delete("/suppliers/:id", async (req, res) => {
   const actor = currentUser(req);
   const id = parseId(req.params.id, "supplier id");
-  const existing = db.select().from(suppliers).where(eq(suppliers.id, id)).get();
+  const existing = (await db.select().from(suppliers).where(eq(suppliers.id, id)))[0];
   if (!existing) throw notFound("Supplier not found.", "SUPPLIER_NOT_FOUND");
 
-  const linked = db
+  const linkedRows = await db
     .select({ count: sql<number>`count(*)` })
     .from(shipments)
-    .where(eq(shipments.supplierId, id))
-    .get();
+    .where(eq(shipments.supplierId, id));
+  const linked = linkedRows[0];
   if (linked && Number(linked.count) > 0) {
     throw conflict(
       "This supplier has shipments and cannot be deleted.",
@@ -124,8 +125,8 @@ suppliersRouter.delete("/suppliers/:id", (req, res) => {
     );
   }
 
-  db.delete(suppliers).where(eq(suppliers.id, id)).run();
-  logAudit({
+  await db.delete(suppliers).where(eq(suppliers.id, id));
+  void logAudit({
     userId: actor.id,
     action: "supplier.delete",
     entityType: "supplier",

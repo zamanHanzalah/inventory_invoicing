@@ -5,7 +5,6 @@ import {
   inventoryItems,
   orders,
   phoneModels,
-  shipmentPhoneModels,
   shipments,
   suppliers,
 } from "../../db/schema";
@@ -25,7 +24,7 @@ import { currentUser } from "../middleware/auth";
 
 export const inventoryRouter = Router();
 
-inventoryRouter.get("/inventory", requireAuth, (req, res) => {
+inventoryRouter.get("/inventory", requireAuth, async (req, res) => {
   const actor = currentUser(req);
   const isManager = actor.role === "admin" || actor.role === "manager";
   const list = parseListQuery(req);
@@ -39,9 +38,7 @@ inventoryRouter.get("/inventory", requireAuth, (req, res) => {
       ? eq(inventoryItems.status, statusRaw)
       : undefined,
     modelId ? eq(inventoryItems.phoneModelId, modelId) : undefined,
-    shipmentId
-      ? eq(inventoryItems.shipmentId, shipmentId)
-      : undefined,
+    shipmentId ? eq(inventoryItems.shipmentId, shipmentId) : undefined,
     dateRangeFilter(inventoryItems.receivedAt, list),
   ]);
 
@@ -54,16 +51,14 @@ inventoryRouter.get("/inventory", requireAuth, (req, res) => {
   };
   const sort = resolveSort(sortColumns, req, "receivedAt", "desc");
 
-  const totalRow = db
+  const totalRows = await db
     .select({ count: sql<number>`count(*)` })
     .from(inventoryItems)
     .innerJoin(phoneModels, eq(phoneModels.id, inventoryItems.phoneModelId))
-    .where(filters)
-    .get();
+    .where(filters);
+  const totalRow = totalRows[0];
 
-  // Each unit reads its shipment from its own shipment_id — never from the
-  // shared phone type, which can be stocked on several shipments at once.
-  const rows = db
+  const rows = await db
     .select({
       id: inventoryItems.id,
       imei: inventoryItems.imei,
@@ -89,14 +84,11 @@ inventoryRouter.get("/inventory", requireAuth, (req, res) => {
       desc(inventoryItems.id),
     )
     .limit(list.pageSize)
-    .offset(offsetOf(list))
-    .all();
+    .offset(offsetOf(list));
 
   const items = rows.map((row) => {
     if (isManager) return { ...row, unitPrice: null };
 
-    // Employees get a read-only stock view: no prices, supplier or order links.
-    // Sanitized fields are returned as null so clients never read them.
     return {
       ...row,
       supplierName: null,
@@ -107,17 +99,15 @@ inventoryRouter.get("/inventory", requireAuth, (req, res) => {
     };
   });
 
-  const counts = db
+  const countsRows = await db
     .select({
       inStock: sql<number>`coalesce(sum(case when status = 'in_stock' then 1 else 0 end), 0)`,
       sold: sql<number>`coalesce(sum(case when status = 'sold' then 1 else 0 end), 0)`,
     })
-    .from(inventoryItems)
-    .get();
+    .from(inventoryItems);
+  const counts = countsRows[0];
 
-  // Lightweight shipment filter options. Employees only get active shipments
-  // (and no supplier info) since completed shipments aren't available to them.
-  const shipmentOptions = db
+  const shipmentOptions = await db
     .select({
       id: shipments.id,
       shipmentDate: shipments.shipmentDate,
@@ -133,19 +123,15 @@ inventoryRouter.get("/inventory", requireAuth, (req, res) => {
             sql`exists (select 1 from inventory_items ii where ii.shipment_id = ${shipments.id})`,
           ]),
     )
-    .orderBy(desc(shipments.shipmentDate), desc(shipments.id))
-    .all();
+    .orderBy(desc(shipments.shipmentDate), desc(shipments.id));
 
-  // Phone type filter options come from the shared catalogue so employees
-  // never need the manager-only /models endpoint.
-  const modelOptions = db
+  const modelOptions = await db
     .select({
       id: phoneModels.id,
       modelName: phoneModels.modelName,
     })
     .from(phoneModels)
-    .orderBy(asc(phoneModels.modelName), asc(phoneModels.id))
-    .all();
+    .orderBy(asc(phoneModels.modelName), asc(phoneModels.id));
 
   res.json({
     ...paged(items, Number(totalRow?.count ?? 0), list),

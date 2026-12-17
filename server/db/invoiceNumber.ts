@@ -1,19 +1,21 @@
 import { like } from "drizzle-orm";
-import type { BetterSQLite3Database } from "drizzle-orm/better-sqlite3";
+import type { NodePgDatabase } from "drizzle-orm/node-postgres";
 import * as schema from "./schema";
 import { invoices } from "./schema";
 
-type DbLike = Pick<BetterSQLite3Database<typeof schema>, "select">;
+type DbLike = Pick<NodePgDatabase<typeof schema>, "select">;
 
 /** Next sequential immutable invoice number for the day: INV-YYYYMMDD-NNN. */
-export function nextInvoiceNumber(db: DbLike, date: Date = new Date()): string {
+export async function nextInvoiceNumber(
+  db: DbLike,
+  date: Date = new Date(),
+): Promise<string> {
   const day = date.toISOString().slice(0, 10).replace(/-/g, "");
   const prefix = `INV-${day}-`;
-  const rows = db
+  const rows = await db
     .select({ invoiceNumber: invoices.invoiceNumber })
     .from(invoices)
-    .where(like(invoices.invoiceNumber, `${prefix}%`))
-    .all();
+    .where(like(invoices.invoiceNumber, `${prefix}%`));
 
   let highest = 0;
   for (const row of rows) {

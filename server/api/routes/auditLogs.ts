@@ -17,13 +17,6 @@ import {
 
 export const auditLogsRouter = Router();
 
-/**
- * Fields in an audit `details` blob that carry sensitive data: full IMEI
- * arrays/values and counterparty (customer/supplier) names. Managers get the
- * audit trail but not this bulk identifier data — the full detail stays
- * admin-only. Redaction is applied to the response, never the stored row
- * (audit logs are append-only).
- */
 const SENSITIVE_DETAIL_KEYS = new Set([
   "imeis",
   "imei",
@@ -44,7 +37,6 @@ function redactDetails(details: string | null): string | null {
   try {
     parsed = JSON.parse(details);
   } catch {
-    // Non-JSON details can't be selectively redacted — withhold the blob.
     return null;
   }
   if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
@@ -55,7 +47,6 @@ function redactDetails(details: string | null): string | null {
   for (const [key, value] of Object.entries(source)) {
     if (SENSITIVE_DETAIL_KEYS.has(key)) {
       if (key === "imeis" || key === "imei") {
-        // Keep the count visible, drop the identifiers.
         out[key] = Array.isArray(value)
           ? value.map(() => "[redacted]")
           : "[redacted]";
@@ -74,7 +65,7 @@ auditLogsRouter.get(
   "/audit-logs",
   requireAuth,
   requireManager,
-  (req, res) => {
+  async (req, res) => {
     const actor = currentUser(req);
     const isAdmin = actor.role === "admin";
     const list = parseListQuery(req);
@@ -91,8 +82,8 @@ auditLogsRouter.get(
           (${auditLogs.entityType} = 'shipment' AND ${auditLogs.entityId} = ${String(shipmentId)})
           OR (
             ${auditLogs.action} = 'inventory.intake'
-            AND json_valid(${auditLogs.details})
-            AND CAST(json_extract(${auditLogs.details}, '$.shipmentId') AS INTEGER) = ${shipmentId}
+            AND ${auditLogs.details} LIKE '%"shipmentId"%'
+            AND (CAST((${auditLogs.details})::jsonb ->> 'shipmentId' AS integer)) = ${shipmentId}
           )
         )`
       : undefined;
@@ -125,14 +116,14 @@ auditLogsRouter.get(
       "desc",
     );
 
-    const totalRow = db
+    const totalRows = await db
       .select({ count: sql<number>`count(*)` })
       .from(auditLogs)
       .leftJoin(users, eq(users.id, auditLogs.userId))
-      .where(filters)
-      .get();
+      .where(filters);
+    const totalRow = totalRows[0];
 
-    const items = db
+    const items = await db
       .select({
         id: auditLogs.id,
         userId: auditLogs.userId,
@@ -148,11 +139,8 @@ auditLogsRouter.get(
       .where(filters)
       .orderBy(sort.dir === "asc" ? asc(sort.column) : desc(sort.column), desc(auditLogs.id))
       .limit(list.pageSize)
-      .offset(offsetOf(list))
-      .all();
+      .offset(offsetOf(list));
 
-    // Managers get the audit trail with IMEIs and counterparty PII redacted;
-    // admins see the full detail blob.
     const mapped = isAdmin
       ? items
       : items.map((row) => ({ ...row, details: redactDetails(row.details) }));

@@ -16,23 +16,23 @@ export type AuditInput = {
   details?: unknown;
 };
 
-/** Append-only audit trail writer. Never breaks the calling request. */
-export function logAudit(input: AuditInput): void {
+/**
+ * Append-only audit trail writer. Never breaks the calling request.
+ * Fire-and-forget: callers may `void logAudit(...)`; failures are logged only.
+ */
+export async function logAudit(input: AuditInput): Promise<void> {
   try {
-    db.insert(auditLogs)
-      .values({
-        userId: input.userId ?? null,
-        action: input.action,
-        entityType: input.entityType,
-        entityId:
-          input.entityId === undefined || input.entityId === null
-            ? null
-            : String(input.entityId),
-        details:
-          input.details === undefined ? null : JSON.stringify(input.details),
-        createdAt: new Date().toISOString(),
-      })
-      .run();
+    await db.insert(auditLogs).values({
+      userId: input.userId ?? null,
+      action: input.action,
+      entityType: input.entityType,
+      entityId:
+        input.entityId === undefined || input.entityId === null
+          ? null
+          : String(input.entityId),
+      details: input.details === undefined ? null : JSON.stringify(input.details),
+      createdAt: new Date().toISOString(),
+    });
   } catch (error) {
     console.error("[audit] failed to write audit log:", error);
   }
@@ -43,12 +43,11 @@ export function logAuditForRequest(
   input: Omit<AuditInput, "userId">,
 ): void {
   const user = (req as Request & { user?: AuthedUser }).user;
-  logAudit({ ...input, userId: user?.id ?? null });
+  void logAudit({ ...input, userId: user?.id ?? null });
 }
 
 /**
- * Records an unauthorized access attempt (403). Used by role guards and by
- * route-level checks such as an employee requesting a completed shipment.
+ * Records an unauthorized access attempt (403).
  */
 export function logPermissionDenied(
   req: Request,
@@ -59,10 +58,8 @@ export function logPermissionDenied(
   } = {},
 ): void {
   const user = (req as Request & { user?: AuthedUser }).user;
-  // Store only the normalized route path — never the query string, which can
-  // carry user-controlled values into the searchable audit trail.
   const routePath = req.path || "/";
-  logAudit({
+  void logAudit({
     userId: user?.id ?? null,
     action: "permission_denied",
     entityType: options.entityType ?? "endpoint",

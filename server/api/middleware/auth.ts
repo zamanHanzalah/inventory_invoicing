@@ -30,12 +30,13 @@ export function currentUser(req: Request): AuthedUser {
  * Verifies the signed session cookie and reloads the user from the database.
  * The role always comes from the DB row — never from the cookie or client.
  */
-export function resolveSessionUser(req: Request): AuthedUser | null {
+export async function resolveSessionUser(req: Request): Promise<AuthedUser | null> {
   const token = readCookie(req, SESSION_COOKIE);
   const payload = verifySessionToken(token);
   if (!payload) return null;
 
-  const user = db.select().from(users).where(eq(users.id, payload.uid)).get();
+  const rows = await db.select().from(users).where(eq(users.id, payload.uid));
+  const user = rows[0];
   if (!user) return null;
   if (!user.isActive) return null;
   if (passwordFingerprint(user.passwordHash) !== payload.pwv) return null;
@@ -47,12 +48,12 @@ export function resolveSessionUser(req: Request): AuthedUser | null {
   };
 }
 
-export function requireAuth(
+export async function requireAuth(
   req: Request,
   _res: Response,
   next: NextFunction,
-): void {
-  const user = resolveSessionUser(req);
+): Promise<void> {
+  const user = await resolveSessionUser(req);
   if (!user) {
     next(new AppError(401, "UNAUTHENTICATED", "Please sign in to continue."));
     return;

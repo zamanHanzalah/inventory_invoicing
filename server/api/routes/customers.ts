@@ -20,7 +20,7 @@ export const customersRouter = Router();
 
 customersRouter.use("/customers", requireAuth, requireManager);
 
-customersRouter.get("/customers", (req, res) => {
+customersRouter.get("/customers", async (req, res) => {
   const list = parseListQuery(req);
   const filters = combine([
     textMatch(list.q, [
@@ -41,36 +41,36 @@ customersRouter.get("/customers", (req, res) => {
     "asc",
   );
 
-  const totalRow = db
+  const totalRows = await db
     .select({ count: sql<number>`count(*)` })
     .from(customers)
-    .where(filters)
-    .get();
-  const items = db
+    .where(filters);
+  const totalRow = totalRows[0];
+  const items = await db
     .select()
     .from(customers)
     .where(filters)
     .orderBy(sort.dir === "asc" ? asc(sort.column) : desc(sort.column), asc(customers.id))
     .limit(list.pageSize)
-    .offset(offsetOf(list))
-    .all();
+    .offset(offsetOf(list));
 
   res.json(paged(items, Number(totalRow?.count ?? 0), list));
 });
 
-customersRouter.post("/customers", requireAuth, requireManager, (req, res) => {
+customersRouter.post("/customers", requireAuth, requireManager, async (req, res) => {
   const actor = currentUser(req);
   const input = parseBody(customerInputSchema, req.body);
   const data = normalizePartyInput(input);
   const now = new Date().toISOString();
 
-  const created = db
-    .insert(customers)
-    .values({ ...data, createdAt: now, updatedAt: now })
-    .returning()
-    .get();
+  const created = (
+    await db
+      .insert(customers)
+      .values({ ...data, createdAt: now, updatedAt: now })
+      .returning()
+  )[0];
 
-  logAudit({
+  void logAudit({
     userId: actor.id,
     action: "customer.create",
     entityType: "customer",
@@ -80,22 +80,23 @@ customersRouter.post("/customers", requireAuth, requireManager, (req, res) => {
   res.status(201).json(created);
 });
 
-customersRouter.patch("/customers/:id", requireAuth, requireManager, (req, res) => {
+customersRouter.patch("/customers/:id", requireAuth, requireManager, async (req, res) => {
   const actor = currentUser(req);
   const id = parseId(req.params.id, "customer id");
-  const existing = db.select().from(customers).where(eq(customers.id, id)).get();
+  const existing = (await db.select().from(customers).where(eq(customers.id, id)))[0];
   if (!existing) throw notFound("Customer not found.", "CUSTOMER_NOT_FOUND");
 
   const input = parseBody(customerInputSchema, req.body);
   const data = normalizePartyInput(input);
-  const updated = db
-    .update(customers)
-    .set({ ...data, updatedAt: new Date().toISOString() })
-    .where(eq(customers.id, id))
-    .returning()
-    .get();
+  const updated = (
+    await db
+      .update(customers)
+      .set({ ...data, updatedAt: new Date().toISOString() })
+      .where(eq(customers.id, id))
+      .returning()
+  )[0];
 
-  logAudit({
+  void logAudit({
     userId: actor.id,
     action: "customer.update",
     entityType: "customer",
@@ -105,17 +106,17 @@ customersRouter.patch("/customers/:id", requireAuth, requireManager, (req, res) 
   res.json(updated);
 });
 
-customersRouter.delete("/customers/:id", requireAuth, requireManager, (req, res) => {
+customersRouter.delete("/customers/:id", requireAuth, requireManager, async (req, res) => {
   const actor = currentUser(req);
   const id = parseId(req.params.id, "customer id");
-  const existing = db.select().from(customers).where(eq(customers.id, id)).get();
+  const existing = (await db.select().from(customers).where(eq(customers.id, id)))[0];
   if (!existing) throw notFound("Customer not found.", "CUSTOMER_NOT_FOUND");
 
-  const linked = db
+  const linkedRows = await db
     .select({ count: sql<number>`count(*)` })
     .from(orders)
-    .where(eq(orders.customerId, id))
-    .get();
+    .where(eq(orders.customerId, id));
+  const linked = linkedRows[0];
   if (linked && Number(linked.count) > 0) {
     throw conflict(
       "This customer has orders and cannot be deleted.",
@@ -123,8 +124,8 @@ customersRouter.delete("/customers/:id", requireAuth, requireManager, (req, res)
     );
   }
 
-  db.delete(customers).where(eq(customers.id, id)).run();
-  logAudit({
+  await db.delete(customers).where(eq(customers.id, id));
+  void logAudit({
     userId: actor.id,
     action: "customer.delete",
     entityType: "customer",

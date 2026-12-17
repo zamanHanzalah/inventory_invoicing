@@ -31,14 +31,12 @@ invoiceRouter.get(
   "/orders/:id/invoice",
   requireAuth,
   requireManager,
-  (req, res) => {
+  async (req, res) => {
     const orderId = parseId(req.params.id, "order id");
 
-    const order = db
-      .select({ status: orders.status })
-      .from(orders)
-      .where(eq(orders.id, orderId))
-      .get();
+    const order = (
+      await db.select({ status: orders.status }).from(orders).where(eq(orders.id, orderId))
+    )[0];
     if (!order) throw notFound(MESSAGES.orderNotFound, "ORDER_NOT_FOUND");
 
     if (order.status !== "invoiced") {
@@ -48,7 +46,7 @@ invoiceRouter.get(
       );
     }
 
-    const invoice = buildInvoicePayload(orderId);
+    const invoice = await buildInvoicePayload(orderId);
     if (!invoice) throw notFound(MESSAGES.orderNotFound, "ORDER_NOT_FOUND");
     res.json(invoice);
   },
@@ -58,7 +56,7 @@ invoiceRouter.post(
   "/orders/:id/invoice",
   requireAuth,
   requireManager,
-  (req, res) => {
+  async (req, res) => {
     const actor = currentUser(req);
     const orderId = parseId(req.params.id, "order id");
     let orderNumber = "";
@@ -66,8 +64,8 @@ invoiceRouter.post(
     let totalUnits = 0;
     let grandTotal = 0;
 
-    db.transaction((tx) => {
-      const order = tx.select().from(orders).where(eq(orders.id, orderId)).get();
+    await db.transaction(async (tx) => {
+      const order = (await tx.select().from(orders).where(eq(orders.id, orderId)))[0];
       if (!order) throw notFound(MESSAGES.orderNotFound, "ORDER_NOT_FOUND");
       if (order.status === "invoiced") {
         throw conflict(
@@ -83,15 +81,14 @@ invoiceRouter.post(
       }
       orderNumber = order.orderNumber;
 
-      const scannedGroups = tx
+      const scannedGroups = await tx
         .select({
           phoneModelId: inventoryItems.phoneModelId,
           count: sql<number>`count(*)`,
         })
         .from(inventoryItems)
         .where(eq(inventoryItems.orderId, orderId))
-        .groupBy(inventoryItems.phoneModelId)
-        .all();
+        .groupBy(inventoryItems.phoneModelId);
 
       if (scannedGroups.length === 0) {
         throw badRequest(
@@ -100,15 +97,14 @@ invoiceRouter.post(
         );
       }
 
-      const lines = tx
+      const lines = await tx
         .select({
           phoneModelId: orderItems.phoneModelId,
           quantity: orderItems.quantity,
           unitPrice: orderItems.unitPrice,
         })
         .from(orderItems)
-        .where(eq(orderItems.orderId, orderId))
-        .all();
+        .where(eq(orderItems.orderId, orderId));
 
       for (const group of scannedGroups) {
         const line = lines.find((candidate) => candidate.phoneModelId === group.phoneModelId);
@@ -133,25 +129,20 @@ invoiceRouter.post(
       );
 
       const now = new Date();
-      invoiceNumber = nextInvoiceNumber(tx, now);
-      tx.insert(invoices)
-        .values({
-          orderId,
-          invoiceNumber,
-          totalUnits,
-          grandTotal,
-          createdAt: now.toISOString(),
-          createdBy: actor.id,
-        })
-        .run();
+      invoiceNumber = await nextInvoiceNumber(tx, now);
+      await tx.insert(invoices).values({
+        orderId,
+        invoiceNumber,
+        totalUnits,
+        grandTotal,
+        createdAt: now.toISOString(),
+        createdBy: actor.id,
+      });
 
-      tx.update(orders)
-        .set({ status: "invoiced" })
-        .where(eq(orders.id, orderId))
-        .run();
+      await tx.update(orders).set({ status: "invoiced" }).where(eq(orders.id, orderId));
     });
 
-    logAudit({
+    void logAudit({
       userId: actor.id,
       action: "order.invoice",
       entityType: "order",
@@ -159,7 +150,7 @@ invoiceRouter.post(
       details: { orderNumber, invoiceNumber, totalUnits, grandTotal },
     });
 
-    const invoice = buildInvoicePayload(orderId);
+    const invoice = await buildInvoicePayload(orderId);
     if (!invoice) throw notFound(MESSAGES.orderNotFound, "ORDER_NOT_FOUND");
     res.json(invoice);
   },
@@ -170,7 +161,7 @@ invoiceRouter.get(
   "/invoices",
   requireAuth,
   requireManager,
-  (req, res) => {
+  async (req, res) => {
     const list = parseListQuery(req);
 
     const filters = combine([
@@ -195,15 +186,15 @@ invoiceRouter.get(
       "desc",
     );
 
-    const totalRow = db
+    const totalRows = await db
       .select({ count: sql<number>`count(*)` })
       .from(invoices)
       .innerJoin(orders, eq(orders.id, invoices.orderId))
       .innerJoin(customers, eq(customers.id, orders.customerId))
-      .where(filters)
-      .get();
+      .where(filters);
+    const totalRow = totalRows[0];
 
-    const items = db
+    const items = await db
       .select({
         id: invoices.id,
         invoiceNumber: invoices.invoiceNumber,
@@ -227,8 +218,7 @@ invoiceRouter.get(
         desc(invoices.id),
       )
       .limit(list.pageSize)
-      .offset(offsetOf(list))
-      .all();
+      .offset(offsetOf(list));
 
     res.json(paged(items, Number(totalRow?.count ?? 0), list));
   },

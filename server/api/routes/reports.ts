@@ -1,5 +1,5 @@
 import { Router } from "express";
-import { and, asc, desc, eq, sql, type AnyColumn, type SQL } from "drizzle-orm";
+import { asc, desc, eq, sql, type AnyColumn, type SQL } from "drizzle-orm";
 import { db } from "../../db/client";
 import {
   inventoryItems,
@@ -22,7 +22,6 @@ import {
 
 export const reportsRouter = Router();
 
-// Reports expose money (revenue, cost, profit, margin) and are manager-only.
 reportsRouter.use("/reports", requireAuth, requireManager);
 
 type RealizedRow = {
@@ -45,12 +44,10 @@ type ReportFilters = {
   dateTo: string | null;
 };
 
-/**
- * Realized (invoiced) figures per phone type: revenue from order_items and
- * exact unit cost from the sold inventory_items snapshots. Date-filtered by
- * the invoice's created_at.
- */
-function realizedByModel(modelIds: number[] | null, filters: ReportFilters): Map<number, RealizedRow> {
+async function realizedByModel(
+  modelIds: number[] | null,
+  filters: ReportFilters,
+): Promise<Map<number, RealizedRow>> {
   const revenueFilters = combine([
     eq(orders.status, "invoiced"),
     dateRangeFilter(invoices.createdAt, filters),
@@ -62,7 +59,7 @@ function realizedByModel(modelIds: number[] | null, filters: ReportFilters): Map
       : undefined,
   ]);
 
-  const revenueRows = db
+  const revenueRows = await db
     .select({
       id: orderItems.phoneModelId,
       modelName: phoneModels.modelName,
@@ -73,8 +70,7 @@ function realizedByModel(modelIds: number[] | null, filters: ReportFilters): Map
     .innerJoin(invoices, eq(invoices.orderId, orders.id))
     .innerJoin(phoneModels, eq(phoneModels.id, orderItems.phoneModelId))
     .where(revenueFilters)
-    .groupBy(orderItems.phoneModelId)
-    .all();
+    .groupBy(orderItems.phoneModelId, phoneModels.modelName);
 
   const costFilters = combine([
     eq(orders.status, "invoiced"),
@@ -88,7 +84,7 @@ function realizedByModel(modelIds: number[] | null, filters: ReportFilters): Map
       : undefined,
   ]);
 
-  const costRows = db
+  const costRows = await db
     .select({
       id: inventoryItems.phoneModelId,
       unitsSold: sql<number>`count(*)`,
@@ -98,8 +94,7 @@ function realizedByModel(modelIds: number[] | null, filters: ReportFilters): Map
     .innerJoin(orders, eq(orders.id, inventoryItems.orderId))
     .innerJoin(invoices, eq(invoices.orderId, orders.id))
     .where(costFilters)
-    .groupBy(inventoryItems.phoneModelId)
-    .all();
+    .groupBy(inventoryItems.phoneModelId);
 
   const byModel = new Map<number, RealizedRow>();
   for (const row of revenueRows) {
@@ -123,14 +118,12 @@ function realizedByModel(modelIds: number[] | null, filters: ReportFilters): Map
     existing.cost = round2(Number(row.cost));
     byModel.set(Number(row.id), existing);
   }
-  // Fill model name for cost-only entries.
   if (byModel.size > 0) {
     const missing = [...byModel.values()].filter((row) => !row.modelName);
     if (missing.length > 0) {
-      const names = db
+      const names = await db
         .select({ id: phoneModels.id, modelName: phoneModels.modelName })
-        .from(phoneModels)
-        .all();
+        .from(phoneModels);
       const nameMap = new Map(names.map((n) => [Number(n.id), n.modelName]));
       for (const row of missing) {
         row.modelName = nameMap.get(row.id) ?? "";
@@ -141,7 +134,7 @@ function realizedByModel(modelIds: number[] | null, filters: ReportFilters): Map
 }
 
 /** Current stock figures per phone type (not date-filtered). */
-function stockByModel(modelIds: number[] | null): Map<number, StockRow> {
+async function stockByModel(modelIds: number[] | null): Promise<Map<number, StockRow>> {
   const filters = combine([
     eq(inventoryItems.status, "in_stock"),
     modelIds
@@ -151,7 +144,7 @@ function stockByModel(modelIds: number[] | null): Map<number, StockRow> {
         )})`
       : undefined,
   ]);
-  const rows = db
+  const rows = await db
     .select({
       id: inventoryItems.phoneModelId,
       inStock: sql<number>`count(*)`,
@@ -159,8 +152,7 @@ function stockByModel(modelIds: number[] | null): Map<number, StockRow> {
     })
     .from(inventoryItems)
     .where(filters)
-    .groupBy(inventoryItems.phoneModelId)
-    .all();
+    .groupBy(inventoryItems.phoneModelId);
   const byModel = new Map<number, StockRow>();
   for (const row of rows) {
     byModel.set(Number(row.id), {
@@ -190,20 +182,17 @@ function classifyMargin(revenue: number, profit: number): number | null {
   return round2((profit / revenue) * 100);
 }
 
-/** Builds the full per-phone-type rows for the current filters. */
-function buildReportRows(filters: ReportFilters): ReportRow[] {
-  // Models in scope: those matching the search query (all when empty).
-  const matchingModels = db
+async function buildReportRows(filters: ReportFilters): Promise<ReportRow[]> {
+  const matchingModels = await db
     .select({ id: phoneModels.id, modelName: phoneModels.modelName })
     .from(phoneModels)
-    .where(textMatch(filters.q, [phoneModels.modelName]))
-    .all();
+    .where(textMatch(filters.q, [phoneModels.modelName]));
 
   const modelIds = matchingModels.map((m) => Number(m.id));
   if (modelIds.length === 0) return [];
 
-  const realized = realizedByModel(modelIds, filters);
-  const stock = stockByModel(modelIds);
+  const realized = await realizedByModel(modelIds, filters);
+  const stock = await stockByModel(modelIds);
 
   const rows: ReportRow[] = modelIds.map((id) => {
     const name = matchingModels.find((m) => Number(m.id) === id)?.modelName ?? "";
@@ -227,11 +216,10 @@ function buildReportRows(filters: ReportFilters): ReportRow[] {
     };
   });
 
-  // Hide models with no activity at all (no sales and no stock).
   return rows.filter((row) => row.unitsSold > 0 || row.inStock > 0);
 }
 
-reportsRouter.get("/reports/by-phone-type", (req, res) => {
+reportsRouter.get("/reports/by-phone-type", async (req, res) => {
   const list = parseListQuery(req);
   const filters: ReportFilters = {
     q: list.q,
@@ -239,7 +227,7 @@ reportsRouter.get("/reports/by-phone-type", (req, res) => {
     dateTo: list.dateTo,
   };
 
-  const rows = buildReportRows(filters);
+  const rows = await buildReportRows(filters);
 
   const sortColumns: Record<string, SQL | AnyColumn | string> = {
     modelName: "modelName",
@@ -271,9 +259,9 @@ reportsRouter.get("/reports/by-phone-type", (req, res) => {
   res.json(paged(page, sorted.length, list));
 });
 
-reportsRouter.get("/reports/summary", (req, res) => {
+reportsRouter.get("/reports/summary", async (req, res) => {
   const list = parseListQuery(req);
-  const rows = buildReportRows({
+  const rows = await buildReportRows({
     q: list.q,
     dateFrom: list.dateFrom,
     dateTo: list.dateTo,

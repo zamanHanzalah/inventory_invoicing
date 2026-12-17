@@ -38,7 +38,6 @@ import {
 
 export const modelsRouter = Router();
 
-// Phone type management is manager-only; IMEI intake below allows all roles.
 modelsRouter.use("/models", requireAuth);
 
 type IntakeResult = {
@@ -49,49 +48,48 @@ type IntakeResult = {
 };
 
 /** Finds a shared phone type by name (case-insensitive, trimmed). */
-function findPhoneTypeByName(name: string) {
-  return db
+async function findPhoneTypeByName(name: string) {
+  const rows = await db
     .select()
     .from(phoneModels)
-    .where(sql`lower(${phoneModels.modelName}) = lower(${name})`)
-    .get();
+    .where(sql`lower(${phoneModels.modelName}) = lower(${name})`);
+  return rows[0];
 }
 
 /** Links a phone type to a shipment with its batch unit cost (idempotent upsert). */
-function linkPhoneTypeToShipment(
+async function linkPhoneTypeToShipment(
   shipmentId: number,
   phoneModelId: number,
   cost: number,
 ) {
-  const existing = db
-    .select({ id: shipmentPhoneModels.id })
-    .from(shipmentPhoneModels)
-    .where(
-      and(
-        eq(shipmentPhoneModels.shipmentId, shipmentId),
-        eq(shipmentPhoneModels.phoneModelId, phoneModelId),
-      ),
-    )
-    .get();
+  const existing = (
+    await db
+      .select({ id: shipmentPhoneModels.id })
+      .from(shipmentPhoneModels)
+      .where(
+        and(
+          eq(shipmentPhoneModels.shipmentId, shipmentId),
+          eq(shipmentPhoneModels.phoneModelId, phoneModelId),
+        ),
+      )
+  )[0];
   if (existing) {
-    db.update(shipmentPhoneModels)
+    await db
+      .update(shipmentPhoneModels)
       .set({ cost })
-      .where(eq(shipmentPhoneModels.id, existing.id))
-      .run();
+      .where(eq(shipmentPhoneModels.id, existing.id));
     return;
   }
-  db.insert(shipmentPhoneModels)
-    .values({
-      shipmentId,
-      phoneModelId,
-      cost,
-      createdAt: new Date().toISOString(),
-    })
-    .run();
+  await db.insert(shipmentPhoneModels).values({
+    shipmentId,
+    phoneModelId,
+    cost,
+    createdAt: new Date().toISOString(),
+  });
 }
 
 /** Shared phone type catalogue with stock counts (manager-only). */
-modelsRouter.get("/models", requireManager, (req, res) => {
+modelsRouter.get("/models", requireManager, async (req, res) => {
   const list = parseListQuery(req);
   const shipmentId = positiveIntParam(req.query.shipmentId);
 
@@ -110,13 +108,13 @@ modelsRouter.get("/models", requireManager, (req, res) => {
   };
   const sort = resolveSort(sortColumns, req, "modelName", "asc");
 
-  const totalRow = db
+  const totalRows = await db
     .select({ count: sql<number>`count(*)` })
     .from(phoneModels)
-    .where(filters)
-    .get();
+    .where(filters);
+  const totalRow = totalRows[0];
 
-  const rows = db
+  const rows = await db
     .select({
       id: phoneModels.id,
       modelName: phoneModels.modelName,
@@ -132,8 +130,7 @@ modelsRouter.get("/models", requireManager, (req, res) => {
       asc(phoneModels.id),
     )
     .limit(list.pageSize)
-    .offset(offsetOf(list))
-    .all();
+    .offset(offsetOf(list));
 
   const items = rows.map((row) => ({
     ...row,
@@ -147,66 +144,52 @@ modelsRouter.get("/models", requireManager, (req, res) => {
 
 /**
  * Create-or-reuse a shared phone type by name and link it to the shipment.
- * Phone types are created inline while receiving a shipment; no selling price.
  */
-modelsRouter.post("/shipments/:id/models", requireAuth, requireManager, (req, res) => {
+modelsRouter.post("/shipments/:id/models", requireAuth, requireManager, async (req, res) => {
   const actor = currentUser(req);
   const shipmentId = parseId(req.params.id, "shipment id");
   const input = parseBody(phoneModelInputSchema, req.body);
 
-  const shipment = db
-    .select({ id: shipments.id, status: shipments.status })
-    .from(shipments)
-    .where(eq(shipments.id, shipmentId))
-    .get();
+  const shipment = (
+    await db
+      .select({ id: shipments.id, status: shipments.status })
+      .from(shipments)
+      .where(eq(shipments.id, shipmentId))
+  )[0];
   if (!shipment) throw notFound(MESSAGES.shipmentNotFound, "SHIPMENT_NOT_FOUND");
   if (shipment.status === "completed") {
     throw conflict(MESSAGES.shipmentCompleted, "SHIPMENT_COMPLETED");
   }
 
-  let phoneType = findPhoneTypeByName(input.modelName);
+  let phoneType = await findPhoneTypeByName(input.modelName);
   let createdType = false;
   if (!phoneType) {
-    phoneType = db
-      .insert(phoneModels)
-      .values({
-        modelName: input.modelName,
-        createdAt: new Date().toISOString(),
-      })
-      .returning()
-      .get();
+    phoneType = (
+      await db
+        .insert(phoneModels)
+        .values({
+          modelName: input.modelName,
+          createdAt: new Date().toISOString(),
+        })
+        .returning()
+    )[0];
     createdType = true;
   }
 
-  linkPhoneTypeToShipment(shipmentId, phoneType.id, input.cost);
+  await linkPhoneTypeToShipment(shipmentId, phoneType.id, input.cost);
 
-  if (createdType) {
-    logAudit({
-      userId: actor.id,
-      action: "model.create",
-      entityType: "phone_model",
-      entityId: phoneType.id,
-      details: {
-        shipmentId,
-        modelId: phoneType.id,
-        modelName: phoneType.modelName,
-        cost: input.cost,
-      },
-    });
-  } else {
-    logAudit({
-      userId: actor.id,
-      action: "model.link",
-      entityType: "phone_model",
-      entityId: phoneType.id,
-      details: {
-        shipmentId,
-        modelId: phoneType.id,
-        modelName: phoneType.modelName,
-        cost: input.cost,
-      },
-    });
-  }
+  void logAudit({
+    userId: actor.id,
+    action: createdType ? "model.create" : "model.link",
+    entityType: "phone_model",
+    entityId: phoneType.id,
+    details: {
+      shipmentId,
+      modelId: phoneType.id,
+      modelName: phoneType.modelName,
+      cost: input.cost,
+    },
+  });
 
   res.status(createdType ? 201 : 200).json({
     ...phoneType,
@@ -220,30 +203,29 @@ modelsRouter.post("/shipments/:id/models", requireAuth, requireManager, (req, re
 });
 
 /**
- * Update the batch unit cost of a phone type on a shipment. Sold units keep
- * their snapshotted cost; unsold in-stock units of this type adopt the new
- * cost so the whole not-yet-sold batch shares the corrected price.
+ * Update the batch unit cost of a phone type on a shipment.
  */
 modelsRouter.patch(
   "/shipments/:id/models/:modelId/cost",
   requireAuth,
   requireManager,
-  (req, res) => {
+  async (req, res) => {
     const actor = currentUser(req);
     const shipmentId = parseId(req.params.id, "shipment id");
     const modelId = parseId(req.params.modelId, "model id");
     const input = parseBody(modelCostUpdateSchema, req.body);
 
-    const link = db
-      .select({ id: shipmentPhoneModels.id })
-      .from(shipmentPhoneModels)
-      .where(
-        and(
-          eq(shipmentPhoneModels.shipmentId, shipmentId),
-          eq(shipmentPhoneModels.phoneModelId, modelId),
-        ),
-      )
-      .get();
+    const link = (
+      await db
+        .select({ id: shipmentPhoneModels.id })
+        .from(shipmentPhoneModels)
+        .where(
+          and(
+            eq(shipmentPhoneModels.shipmentId, shipmentId),
+            eq(shipmentPhoneModels.phoneModelId, modelId),
+          ),
+        )
+    )[0];
     if (!link) {
       throw notFound(
         "This phone type isn't linked to that shipment.",
@@ -251,23 +233,22 @@ modelsRouter.patch(
       );
     }
 
-    const model = db
-      .select({ id: phoneModels.id, modelName: phoneModels.modelName })
-      .from(phoneModels)
-      .where(eq(phoneModels.id, modelId))
-      .get();
+    const model = (
+      await db
+        .select({ id: phoneModels.id, modelName: phoneModels.modelName })
+        .from(phoneModels)
+        .where(eq(phoneModels.id, modelId))
+    )[0];
     if (!model) throw notFound(MESSAGES.modelNotFound, "MODEL_NOT_FOUND");
 
     let updatedUnits = 0;
-    db.transaction((tx) => {
-      tx.update(shipmentPhoneModels)
+    await db.transaction(async (tx) => {
+      await tx
+        .update(shipmentPhoneModels)
         .set({ cost: input.cost })
-        .where(eq(shipmentPhoneModels.id, link.id))
-        .run();
+        .where(eq(shipmentPhoneModels.id, link.id));
 
-      // Only this shipment's unsold units adopt the corrected cost; sold units
-      // keep their snapshot, and another shipment's units keep their own cost.
-      const result = tx
+      const result = await tx
         .update(inventoryItems)
         .set({ cost: input.cost })
         .where(
@@ -277,11 +258,11 @@ modelsRouter.patch(
             eq(inventoryItems.status, "in_stock"),
           ),
         )
-        .run();
-      updatedUnits = result.changes;
+        .returning({ id: inventoryItems.id });
+      updatedUnits = result.length;
     });
 
-    logAudit({
+    void logAudit({
       userId: actor.id,
       action: "shipment_model.cost_update",
       entityType: "phone_model",
@@ -305,59 +286,56 @@ modelsRouter.patch(
 );
 
 /**
- * Remove a phone type from the shared catalogue. Only allowed when nothing
- * references it; shipment links (which belong to shipments) are removed too.
+ * Remove a phone type from the shared catalogue.
  */
-modelsRouter.delete("/models/:id", requireAuth, requireManager, (req, res) => {
+modelsRouter.delete("/models/:id", requireAuth, requireManager, async (req, res) => {
   const actor = currentUser(req);
   const id = parseId(req.params.id, "model id");
 
-  const model = db
-    .select({ id: phoneModels.id, modelName: phoneModels.modelName })
-    .from(phoneModels)
-    .where(eq(phoneModels.id, id))
-    .get();
+  const model = (
+    await db
+      .select({ id: phoneModels.id, modelName: phoneModels.modelName })
+      .from(phoneModels)
+      .where(eq(phoneModels.id, id))
+  )[0];
   if (!model) throw notFound(MESSAGES.modelNotFound, "MODEL_NOT_FOUND");
 
-  const stock = db
+  const stockRows = await db
     .select({ count: sql<number>`count(*)` })
     .from(inventoryItems)
-    .where(eq(inventoryItems.phoneModelId, id))
-    .get();
-  if (stock && Number(stock.count) > 0) {
+    .where(eq(inventoryItems.phoneModelId, id));
+  if (stockRows[0] && Number(stockRows[0].count) > 0) {
     throw conflict(
       "This model already has IMEIs recorded and cannot be deleted.",
       "MODEL_HAS_INVENTORY",
     );
   }
 
-  const onOrder = db
+  const onOrderRows = await db
     .select({ count: sql<number>`count(*)` })
     .from(orderItems)
-    .where(eq(orderItems.phoneModelId, id))
-    .get();
-  if (onOrder && Number(onOrder.count) > 0) {
+    .where(eq(orderItems.phoneModelId, id));
+  if (onOrderRows[0] && Number(onOrderRows[0].count) > 0) {
     throw conflict(
       "This model is used by an order and cannot be deleted.",
       "MODEL_IN_ORDER",
     );
   }
 
-  const linkedShipments = db
+  const linkedShipments = await db
     .select({ shipmentId: shipmentPhoneModels.shipmentId })
     .from(shipmentPhoneModels)
-    .where(eq(shipmentPhoneModels.phoneModelId, id))
-    .all();
+    .where(eq(shipmentPhoneModels.phoneModelId, id));
   const shipmentIds = linkedShipments.map((row) => row.shipmentId);
 
-  db.transaction((tx) => {
-    tx.delete(shipmentPhoneModels)
-      .where(eq(shipmentPhoneModels.phoneModelId, id))
-      .run();
-    tx.delete(phoneModels).where(eq(phoneModels.id, id)).run();
+  await db.transaction(async (tx) => {
+    await tx
+      .delete(shipmentPhoneModels)
+      .where(eq(shipmentPhoneModels.phoneModelId, id));
+    await tx.delete(phoneModels).where(eq(phoneModels.id, id));
   });
 
-  logAudit({
+  void logAudit({
     userId: actor.id,
     action: "model.delete",
     entityType: "phone_model",
@@ -371,17 +349,13 @@ modelsRouter.delete("/models/:id", requireAuth, requireManager, (req, res) => {
   res.json({ ok: true });
 });
 
-modelsRouter.get("/models/:id/imeis", requireManager, (req, res) => {
+modelsRouter.get("/models/:id/imeis", requireManager, async (req, res) => {
   const id = parseId(req.params.id, "model id");
 
-  const model = db
-    .select()
-    .from(phoneModels)
-    .where(eq(phoneModels.id, id))
-    .get();
+  const model = (await db.select().from(phoneModels).where(eq(phoneModels.id, id)))[0];
   if (!model) throw notFound(MESSAGES.modelNotFound, "MODEL_NOT_FOUND");
 
-  const items = db
+  const items = await db
     .select({
       id: inventoryItems.id,
       imei: inventoryItems.imei,
@@ -392,17 +366,15 @@ modelsRouter.get("/models/:id/imeis", requireManager, (req, res) => {
     })
     .from(inventoryItems)
     .where(eq(inventoryItems.phoneModelId, id))
-    .orderBy(asc(inventoryItems.imei))
-    .all();
+    .orderBy(asc(inventoryItems.imei));
 
   res.json(items);
 });
 
 /**
- * IMEI intake: accepts { imei } or { imeis: [...] }. Any role may add stock to
- * an active shipment (a phone type linked to an active shipment).
+ * IMEI intake: accepts { imei } or { imeis: [...] }.
  */
-modelsRouter.post("/models/:id/imeis", requireAuth, (req, res) => {
+modelsRouter.post("/models/:id/imeis", requireAuth, async (req, res) => {
   const actor = currentUser(req);
   const isManager = actor.role === "admin" || actor.role === "manager";
   const id = parseId(req.params.id, "model id");
@@ -424,17 +396,16 @@ modelsRouter.post("/models/:id/imeis", requireAuth, (req, res) => {
     throw badRequest(`Add at most ${MAX_IMEI_BATCH} IMEIs at a time.`, "imeis");
   }
 
-  const model = db
-    .select({ id: phoneModels.id, modelName: phoneModels.modelName })
-    .from(phoneModels)
-    .where(eq(phoneModels.id, id))
-    .get();
+  const model = (
+    await db
+      .select({ id: phoneModels.id, modelName: phoneModels.modelName })
+      .from(phoneModels)
+      .where(eq(phoneModels.id, id))
+  )[0];
   if (!model) throw notFound(MESSAGES.modelNotFound, "MODEL_NOT_FOUND");
 
-  // Determine which shipment this intake belongs to: an explicit shipmentId,
-  // otherwise the most recent shipment linked to this shared phone type.
   const requestedShipmentId = positiveIntParam(body.shipmentId);
-  const links = db
+  const links = await db
     .select({
       shipmentId: shipments.id,
       status: shipments.status,
@@ -442,8 +413,7 @@ modelsRouter.post("/models/:id/imeis", requireAuth, (req, res) => {
     })
     .from(shipmentPhoneModels)
     .innerJoin(shipments, eq(shipments.id, shipmentPhoneModels.shipmentId))
-    .where(eq(shipmentPhoneModels.phoneModelId, id))
-    .all();
+    .where(eq(shipmentPhoneModels.phoneModelId, id));
 
   if (links.length === 0) {
     throw conflict(
@@ -459,7 +429,6 @@ modelsRouter.post("/models/:id/imeis", requireAuth, (req, res) => {
     if (requestedShipmentId) {
       throw notFound(MESSAGES.shipmentNotFound, "SHIPMENT_NOT_FOUND");
     }
-    // Prefer an active shipment; otherwise the newest link.
     target = links.find((link) => link.status === "active") ?? links[links.length - 1];
   }
 
@@ -482,7 +451,7 @@ modelsRouter.post("/models/:id/imeis", requireAuth, (req, res) => {
   const nowIso = new Date().toISOString();
   const single = rawList.length === 1;
 
-  const results = db.transaction((tx): IntakeResult[] => {
+  const results = await db.transaction(async (tx): Promise<IntakeResult[]> => {
     const out: IntakeResult[] = [];
     const seenInBatch = new Set<string>();
 
@@ -504,11 +473,12 @@ modelsRouter.post("/models/:id/imeis", requireAuth, (req, res) => {
         continue;
       }
 
-      const existing = tx
-        .select({ id: inventoryItems.id })
-        .from(inventoryItems)
-        .where(eq(inventoryItems.imei, imei))
-        .get();
+      const existing = (
+        await tx
+          .select({ id: inventoryItems.id })
+          .from(inventoryItems)
+          .where(eq(inventoryItems.imei, imei))
+      )[0];
 
       if (existing) {
         out.push({
@@ -520,18 +490,14 @@ modelsRouter.post("/models/:id/imeis", requireAuth, (req, res) => {
         continue;
       }
 
-      tx.insert(inventoryItems)
-        .values({
-          phoneModelId: id,
-          imei,
-          status: "in_stock",
-          receivedAt: nowIso,
-          cost: target.cost ?? null,
-          // Ownership is per unit: a shared phone type can sit on several
-          // shipments, so the IMEI records which shipment it arrived on.
-          shipmentId: target.shipmentId,
-        })
-        .run();
+      await tx.insert(inventoryItems).values({
+        phoneModelId: id,
+        imei,
+        status: "in_stock",
+        receivedAt: nowIso,
+        cost: target.cost ?? null,
+        shipmentId: target.shipmentId,
+      });
 
       seenInBatch.add(imei);
       out.push({ input: raw, imei, ok: true });
@@ -544,8 +510,7 @@ modelsRouter.post("/models/:id/imeis", requireAuth, (req, res) => {
   const added = addedImeis.length;
 
   if (added > 0) {
-    // One grouped audit row per intake action, with the complete IMEI list.
-    logAudit({
+    void logAudit({
       userId: actor.id,
       action: "inventory.intake",
       entityType: "inventory_item",
@@ -563,7 +528,7 @@ modelsRouter.post("/models/:id/imeis", requireAuth, (req, res) => {
 
   if (single && results[0] && !results[0].ok) {
     const message = results[0].message ?? MESSAGES.imeiFormat;
-    logAudit({
+    void logAudit({
       userId: actor.id,
       action: "inventory.intake_rejected",
       entityType: "inventory_item",

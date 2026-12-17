@@ -45,15 +45,8 @@ function isManagerRole(role: string): boolean {
   return role === "admin" || role === "manager";
 }
 
-/**
- * Packing payload: the scanned IMEIs grouped per phone type. Prices, totals,
- * customer contact details, full IMEI values and the customer name are only
- * included for managers — employees see counts plus masked IMEIs (last 6
- * digits) and a masked customer name, enough to scan and unscan their work
- * without exposing the full IMEI inventory or the customer base.
- */
-function buildPackingDetail(orderId: number, isManager: boolean) {
-  const detail = buildOrderDetail(orderId);
+async function buildPackingDetail(orderId: number, isManager: boolean) {
+  const detail = await buildOrderDetail(orderId);
   if (!detail) return null;
 
   const base = {
@@ -120,16 +113,14 @@ function denyNonDraftForEmployee(
 }
 
 /**
- * Keep a priced line in sync with the number of scanned IMEIs of its phone
- * type: scanning creates / grows the line when it is priced, unscanning
- * shrinks it and removes the line once no IMEIs remain.
+ * Keep a priced line in sync with the number of scanned IMEIs of its phone type.
  */
-function syncPricedLineQuantity(
+async function syncPricedLineQuantity(
   tx: Parameters<Parameters<typeof db.transaction>[0]>[0],
   orderId: number,
   phoneModelId: number,
-): void {
-  const scanned = tx
+): Promise<void> {
+  const scannedRows = await tx
     .select({ count: sql<number>`count(*)` })
     .from(inventoryItems)
     .where(
@@ -137,47 +128,44 @@ function syncPricedLineQuantity(
         eq(inventoryItems.orderId, orderId),
         eq(inventoryItems.phoneModelId, phoneModelId),
       ),
-    )
-    .get();
-  const count = Number(scanned?.count ?? 0);
-  const line = tx
-    .select({ id: orderItems.id })
-    .from(orderItems)
-    .where(
-      and(
-        eq(orderItems.orderId, orderId),
-        eq(orderItems.phoneModelId, phoneModelId),
-      ),
-    )
-    .get();
+    );
+  const count = Number(scannedRows[0]?.count ?? 0);
+  const line = (
+    await tx
+      .select({ id: orderItems.id })
+      .from(orderItems)
+      .where(
+        and(
+          eq(orderItems.orderId, orderId),
+          eq(orderItems.phoneModelId, phoneModelId),
+        ),
+      )
+  )[0];
 
   if (count <= 0) {
     if (line) {
-      tx.delete(orderItems).where(eq(orderItems.id, line.id)).run();
+      await tx.delete(orderItems).where(eq(orderItems.id, line.id));
     }
     return;
   }
   if (line) {
-    tx.update(orderItems).set({ quantity: count }).where(eq(orderItems.id, line.id)).run();
+    await tx.update(orderItems).set({ quantity: count }).where(eq(orderItems.id, line.id));
   }
 }
 
-packingRouter.get("/packing/orders", (req, res) => {
+packingRouter.get("/packing/orders", async (req, res) => {
   const actor = currentUser(req);
   const isManager = isManagerRole(actor.role);
   const list = parseListQuery(req);
   const customerId = positiveIntParam(req.query.customerId);
 
   const filters = combine([
-    // Customer search and customer filter are manager-only so employees cannot
-    // probe the customer base through the queue's search side channel.
     textMatch(
       list.q,
       isManager ? [orders.orderNumber, customers.name] : [orders.orderNumber],
     ),
     isManager && customerId ? eq(orders.customerId, customerId) : undefined,
     dateRangeFilter(orders.createdAt, list),
-    // The packing queue only contains orders still waiting to be scanned.
     eq(orders.status, "draft"),
   ]);
 
@@ -192,14 +180,14 @@ packingRouter.get("/packing/orders", (req, res) => {
     "asc",
   );
 
-  const totalRow = db
+  const totalRows = await db
     .select({ count: sql<number>`count(*)` })
     .from(orders)
     .innerJoin(customers, eq(customers.id, orders.customerId))
-    .where(filters)
-    .get();
+    .where(filters);
+  const totalRow = totalRows[0];
 
-  const rows = db
+  const rows = await db
     .select({
       id: orders.id,
       orderNumber: orders.orderNumber,
@@ -225,8 +213,7 @@ packingRouter.get("/packing/orders", (req, res) => {
       asc(orders.id),
     )
     .limit(list.pageSize)
-    .offset(offsetOf(list))
-    .all();
+    .offset(offsetOf(list));
 
   const items = rows.map((row) => {
     const scannedUnits = Number(row.scannedUnits);
@@ -247,20 +234,18 @@ packingRouter.get("/packing/orders", (req, res) => {
   res.json(paged(items, Number(totalRow?.count ?? 0), list));
 });
 
-packingRouter.get("/packing/orders/:id", (req, res) => {
+packingRouter.get("/packing/orders/:id", async (req, res) => {
   const actor = currentUser(req);
   const isManager = isManagerRole(actor.role);
   const id = parseId(req.params.id, "order id");
 
-  const order = db
-    .select({ id: orders.id, status: orders.status })
-    .from(orders)
-    .where(eq(orders.id, id))
-    .get();
+  const order = (
+    await db.select({ id: orders.id, status: orders.status }).from(orders).where(eq(orders.id, id))
+  )[0];
   if (!order) throw notFound(MESSAGES.orderNotFound, "ORDER_NOT_FOUND");
   denyNonDraftForEmployee(req, order, isManager);
 
-  const detail = buildPackingDetail(id, isManager);
+  const detail = await buildPackingDetail(id, isManager);
   if (!detail) throw notFound(MESSAGES.orderNotFound, "ORDER_NOT_FOUND");
   res.json(detail);
 });
@@ -285,23 +270,24 @@ function assertWritableDraft(
   throw conflict(MESSAGES.orderNotDraft, "ORDER_NOT_DRAFT");
 }
 
-/** Scan one IMEI into a draft order. Any in-stock IMEI can be added. */
-packingRouter.post("/packing/orders/:id/scan", (req, res) => {
+/** Scan one IMEI into a draft order. */
+packingRouter.post("/packing/orders/:id/scan", async (req, res) => {
   const actor = currentUser(req);
   const isManager = isManagerRole(actor.role);
   const orderId = parseId(req.params.id, "order id");
   const body = parseBody(scanImeiInputSchema, req.body);
   const imei = normalizeImei(body.imei);
 
-  const existingOrder = db
-    .select({
-      id: orders.id,
-      orderNumber: orders.orderNumber,
-      status: orders.status,
-    })
-    .from(orders)
-    .where(eq(orders.id, orderId))
-    .get();
+  const existingOrder = (
+    await db
+      .select({
+        id: orders.id,
+        orderNumber: orders.orderNumber,
+        status: orders.status,
+      })
+      .from(orders)
+      .where(eq(orders.id, orderId))
+  )[0];
   if (!existingOrder) throw notFound(MESSAGES.orderNotFound, "ORDER_NOT_FOUND");
   assertWritableDraft(req, existingOrder, isManager);
 
@@ -310,8 +296,8 @@ packingRouter.post("/packing/orders/:id/scan", (req, res) => {
   let phoneModelId = 0;
   let modelName = "";
 
-  db.transaction((tx) => {
-    const order = tx.select().from(orders).where(eq(orders.id, orderId)).get();
+  await db.transaction(async (tx) => {
+    const order = (await tx.select().from(orders).where(eq(orders.id, orderId)))[0];
     if (!order) throw notFound(MESSAGES.orderNotFound, "ORDER_NOT_FOUND");
     if (order.status !== "draft") {
       throw conflict(MESSAGES.orderNotDraft, "ORDER_NOT_DRAFT");
@@ -322,11 +308,9 @@ packingRouter.post("/packing/orders/:id/scan", (req, res) => {
       throw badRequest(MESSAGES.imeiFormat, "imei");
     }
 
-    const item = tx
-      .select()
-      .from(inventoryItems)
-      .where(eq(inventoryItems.imei, imei))
-      .get();
+    const item = (
+      await tx.select().from(inventoryItems).where(eq(inventoryItems.imei, imei))
+    )[0];
 
     if (!item) throw notFound(MESSAGES.imeiNotFound, "IMEI_NOT_FOUND");
     if (item.orderId === orderId) {
@@ -336,15 +320,17 @@ packingRouter.post("/packing/orders/:id/scan", (req, res) => {
       throw conflict(MESSAGES.imeiSold, "IMEI_SOLD", "imei");
     }
 
-    const model = tx
-      .select({ modelName: phoneModels.modelName })
-      .from(phoneModels)
-      .where(eq(phoneModels.id, item.phoneModelId))
-      .get();
+    const model = (
+      await tx
+        .select({ modelName: phoneModels.modelName })
+        .from(phoneModels)
+        .where(eq(phoneModels.id, item.phoneModelId))
+    )[0];
     if (!model) throw notFound(MESSAGES.modelNotFound, "phoneModelId");
 
     const nowIso = new Date().toISOString();
-    tx.update(inventoryItems)
+    await tx
+      .update(inventoryItems)
       .set({ status: "sold", soldAt: nowIso, orderId })
       .where(
         and(
@@ -352,17 +338,16 @@ packingRouter.post("/packing/orders/:id/scan", (req, res) => {
           eq(inventoryItems.status, "in_stock"),
           sql`${inventoryItems.orderId} IS NULL`,
         ),
-      )
-      .run();
+      );
 
-    syncPricedLineQuantity(tx, orderId, item.phoneModelId);
+    await syncPricedLineQuantity(tx, orderId, item.phoneModelId);
 
     scannedItemId = item.id;
     phoneModelId = item.phoneModelId;
     modelName = model.modelName;
   });
 
-  logAudit({
+  void logAudit({
     userId: actor.id,
     action: "inventory.status_change",
     entityType: "inventory_item",
@@ -378,25 +363,26 @@ packingRouter.post("/packing/orders/:id/scan", (req, res) => {
     },
   });
 
-  res.json(buildPackingDetail(orderId, isManager));
+  res.json(await buildPackingDetail(orderId, isManager));
 });
 
 /** Bulk scan: any in-stock IMEI can be added, in any quantity. */
-packingRouter.post("/packing/orders/:id/scan-batch", (req, res) => {
+packingRouter.post("/packing/orders/:id/scan-batch", async (req, res) => {
   const actor = currentUser(req);
   const isManager = isManagerRole(actor.role);
   const orderId = parseId(req.params.id, "order id");
   const body = parseBody(scanBatchInputSchema, req.body);
 
-  const existingOrder = db
-    .select({
-      id: orders.id,
-      orderNumber: orders.orderNumber,
-      status: orders.status,
-    })
-    .from(orders)
-    .where(eq(orders.id, orderId))
-    .get();
+  const existingOrder = (
+    await db
+      .select({
+        id: orders.id,
+        orderNumber: orders.orderNumber,
+        status: orders.status,
+      })
+      .from(orders)
+      .where(eq(orders.id, orderId))
+  )[0];
   if (!existingOrder) throw notFound(MESSAGES.orderNotFound, "ORDER_NOT_FOUND");
   assertWritableDraft(req, existingOrder, isManager);
 
@@ -412,8 +398,8 @@ packingRouter.post("/packing/orders/:id/scan-batch", (req, res) => {
   const outcomes: BatchOutcome[] = [];
   let orderNumber = existingOrder.orderNumber;
 
-  db.transaction((tx) => {
-    const order = tx.select().from(orders).where(eq(orders.id, orderId)).get();
+  await db.transaction(async (tx) => {
+    const order = (await tx.select().from(orders).where(eq(orders.id, orderId)))[0];
     if (!order) throw notFound(MESSAGES.orderNotFound, "ORDER_NOT_FOUND");
     if (order.status !== "draft") {
       throw conflict(MESSAGES.orderNotDraft, "ORDER_NOT_DRAFT");
@@ -432,11 +418,9 @@ packingRouter.post("/packing/orders/:id/scan-batch", (req, res) => {
         continue;
       }
 
-      const item = tx
-        .select()
-        .from(inventoryItems)
-        .where(eq(inventoryItems.imei, imei))
-        .get();
+      const item = (
+        await tx.select().from(inventoryItems).where(eq(inventoryItems.imei, imei))
+      )[0];
 
       if (!item) {
         outcomes.push({ input: raw, imei, ok: false, message: MESSAGES.imeiNotFound });
@@ -456,17 +440,19 @@ packingRouter.post("/packing/orders/:id/scan-batch", (req, res) => {
         continue;
       }
 
-      const model = tx
-        .select({ modelName: phoneModels.modelName })
-        .from(phoneModels)
-        .where(eq(phoneModels.id, item.phoneModelId))
-        .get();
+      const model = (
+        await tx
+          .select({ modelName: phoneModels.modelName })
+          .from(phoneModels)
+          .where(eq(phoneModels.id, item.phoneModelId))
+      )[0];
       if (!model) {
         outcomes.push({ input: raw, imei, ok: false, message: MESSAGES.modelNotFound });
         continue;
       }
 
-      tx.update(inventoryItems)
+      await tx
+        .update(inventoryItems)
         .set({ status: "sold", soldAt: nowIso, orderId })
         .where(
           and(
@@ -474,8 +460,7 @@ packingRouter.post("/packing/orders/:id/scan-batch", (req, res) => {
             eq(inventoryItems.status, "in_stock"),
             sql`${inventoryItems.orderId} IS NULL`,
           ),
-        )
-        .run();
+        );
 
       seenInBatch.add(item.id);
       touchedModels.add(item.phoneModelId);
@@ -490,13 +475,13 @@ packingRouter.post("/packing/orders/:id/scan-batch", (req, res) => {
     }
 
     for (const phoneModelId of touchedModels) {
-      syncPricedLineQuantity(tx, orderId, phoneModelId);
+      await syncPricedLineQuantity(tx, orderId, phoneModelId);
     }
   });
 
   const addedEntries = outcomes.filter((entry) => entry.ok);
   for (const entry of addedEntries) {
-    logAudit({
+    void logAudit({
       userId: actor.id,
       action: "inventory.status_change",
       entityType: "inventory_item",
@@ -513,7 +498,7 @@ packingRouter.post("/packing/orders/:id/scan-batch", (req, res) => {
       },
     });
   }
-  logAudit({
+  void logAudit({
     userId: actor.id,
     action: "order.scan_batch",
     entityType: "order",
@@ -539,102 +524,107 @@ packingRouter.post("/packing/orders/:id/scan-batch", (req, res) => {
 });
 
 /** Unscan an IMEI from a draft order and return it to stock. */
-packingRouter.delete("/packing/orders/:id/items/:inventoryItemId", (req, res) => {
-  const actor = currentUser(req);
-  const isManager = isManagerRole(actor.role);
-  const orderId = parseId(req.params.id, "order id");
-  const inventoryItemId = parseId(req.params.inventoryItemId, "inventory item id");
+packingRouter.delete(
+  "/packing/orders/:id/items/:inventoryItemId",
+  async (req, res) => {
+    const actor = currentUser(req);
+    const isManager = isManagerRole(actor.role);
+    const orderId = parseId(req.params.id, "order id");
+    const inventoryItemId = parseId(req.params.inventoryItemId, "inventory item id");
 
-  const existingOrder = db
-    .select({
-      id: orders.id,
-      orderNumber: orders.orderNumber,
-      status: orders.status,
-    })
-    .from(orders)
-    .where(eq(orders.id, orderId))
-    .get();
-  if (!existingOrder) throw notFound(MESSAGES.orderNotFound, "ORDER_NOT_FOUND");
-  assertWritableDraft(req, existingOrder, isManager);
+    const existingOrder = (
+      await db
+        .select({
+          id: orders.id,
+          orderNumber: orders.orderNumber,
+          status: orders.status,
+        })
+        .from(orders)
+        .where(eq(orders.id, orderId))
+    )[0];
+    if (!existingOrder) throw notFound(MESSAGES.orderNotFound, "ORDER_NOT_FOUND");
+    assertWritableDraft(req, existingOrder, isManager);
 
-  let removedImei = "";
-  let orderNumber = existingOrder.orderNumber;
-  let phoneModelId = 0;
+    let removedImei = "";
+    let orderNumber = existingOrder.orderNumber;
+    let phoneModelId = 0;
 
-  db.transaction((tx) => {
-    const order = tx.select().from(orders).where(eq(orders.id, orderId)).get();
-    if (!order) throw notFound(MESSAGES.orderNotFound, "ORDER_NOT_FOUND");
-    if (order.status !== "draft") {
-      throw conflict(MESSAGES.orderNotDraft, "ORDER_NOT_DRAFT");
-    }
-    orderNumber = order.orderNumber;
+    await db.transaction(async (tx) => {
+      const order = (await tx.select().from(orders).where(eq(orders.id, orderId)))[0];
+      if (!order) throw notFound(MESSAGES.orderNotFound, "ORDER_NOT_FOUND");
+      if (order.status !== "draft") {
+        throw conflict(MESSAGES.orderNotDraft, "ORDER_NOT_DRAFT");
+      }
+      orderNumber = order.orderNumber;
 
-    const item = tx
-      .select()
-      .from(inventoryItems)
-      .where(eq(inventoryItems.id, inventoryItemId))
-      .get();
+      const item = (
+        await tx
+          .select()
+          .from(inventoryItems)
+          .where(eq(inventoryItems.id, inventoryItemId))
+      )[0];
 
-    if (!item || item.orderId !== orderId) {
-      throw notFound(
-        "That IMEI is not part of this order.",
-        "ITEM_NOT_IN_ORDER",
-      );
-    }
-    removedImei = item.imei;
-    phoneModelId = item.phoneModelId;
+      if (!item || item.orderId !== orderId) {
+        throw notFound(
+          "That IMEI is not part of this order.",
+          "ITEM_NOT_IN_ORDER",
+        );
+      }
+      removedImei = item.imei;
+      phoneModelId = item.phoneModelId;
 
-    tx.update(inventoryItems)
-      .set({ status: "in_stock", soldAt: null, orderId: null })
-      .where(eq(inventoryItems.id, item.id))
-      .run();
+      await tx
+        .update(inventoryItems)
+        .set({ status: "in_stock", soldAt: null, orderId: null })
+        .where(eq(inventoryItems.id, item.id));
 
-    syncPricedLineQuantity(tx, orderId, phoneModelId);
-  });
+      await syncPricedLineQuantity(tx, orderId, phoneModelId);
+    });
 
-  logAudit({
-    userId: actor.id,
-    action: "inventory.status_change",
-    entityType: "inventory_item",
-    entityId: inventoryItemId,
-    details: {
-      imei: removedImei,
-      from: "sold",
-      to: "in_stock",
-      orderId,
-      orderNumber,
-      phoneModelId,
-    },
-  });
+    void logAudit({
+      userId: actor.id,
+      action: "inventory.status_change",
+      entityType: "inventory_item",
+      entityId: inventoryItemId,
+      details: {
+        imei: removedImei,
+        from: "sold",
+        to: "in_stock",
+        orderId,
+        orderNumber,
+        phoneModelId,
+      },
+    });
 
-  res.json(buildPackingDetail(orderId, isManager));
-});
+    res.json(await buildPackingDetail(orderId, isManager));
+  },
+);
 
 /**
- * Mark a draft order as packed. Ready = at least one scanned IMEI and a
- * selling price set for every scanned phone type.
+ * Mark a draft order as packed.
  */
-packingRouter.post("/packing/orders/:id/pack", (req, res) => {
+packingRouter.post("/packing/orders/:id/pack", async (req, res) => {
   const actor = currentUser(req);
   const isManager = isManagerRole(actor.role);
   const orderId = parseId(req.params.id, "order id");
 
-  const existingOrder = db
-    .select({
-      id: orders.id,
-      orderNumber: orders.orderNumber,
-      status: orders.status,
-    })
-    .from(orders)
-    .where(eq(orders.id, orderId))
-    .get();
+  const existingOrder = (
+    await db
+      .select({
+        id: orders.id,
+        orderNumber: orders.orderNumber,
+        status: orders.status,
+      })
+      .from(orders)
+      .where(eq(orders.id, orderId))
+  )[0];
   if (!existingOrder) throw notFound(MESSAGES.orderNotFound, "ORDER_NOT_FOUND");
   assertWritableDraft(req, existingOrder, isManager);
 
   let orderNumber = existingOrder.orderNumber;
 
-  db.transaction((tx) => {
-    const order = tx.select().from(orders).where(eq(orders.id, orderId)).get();
+  await db.transaction(async (tx) => {
+    const order = (await tx.select().from(orders).where(eq(orders.id, orderId)))[0];
     if (!order) throw notFound(MESSAGES.orderNotFound, "ORDER_NOT_FOUND");
     if (order.status === "invoiced") {
       throw conflict(MESSAGES.orderLocked, "ORDER_LOCKED");
@@ -647,58 +637,58 @@ packingRouter.post("/packing/orders/:id/pack", (req, res) => {
     }
     orderNumber = order.orderNumber;
 
-    const scanned = tx
+    const scanned = await tx
       .select({
         phoneModelId: inventoryItems.phoneModelId,
         count: sql<number>`count(*)`,
       })
       .from(inventoryItems)
       .where(eq(inventoryItems.orderId, orderId))
-      .groupBy(inventoryItems.phoneModelId)
-      .all();
+      .groupBy(inventoryItems.phoneModelId);
 
     if (scanned.length === 0) {
       throw badRequest(MESSAGES.orderNothingScanned, "items");
     }
 
     for (const group of scanned) {
-      const line = tx
-        .select({
-          quantity: orderItems.quantity,
-          unitPrice: orderItems.unitPrice,
-        })
-        .from(orderItems)
-        .where(
-          and(
-            eq(orderItems.orderId, orderId),
-            eq(orderItems.phoneModelId, group.phoneModelId),
-          ),
-        )
-        .get();
-      if (!line || !Number.isFinite(line.unitPrice) || line.unitPrice <= 0) {
-        throw badRequest(MESSAGES.orderPricesMissing, "items");
-      }
-      const quantity = Number(group.count);
-      if (line.quantity !== quantity) {
-        tx.update(orderItems)
-          .set({ quantity })
+      const line = (
+        await tx
+          .select({
+            quantity: orderItems.quantity,
+            unitPrice: orderItems.unitPrice,
+          })
+          .from(orderItems)
           .where(
             and(
               eq(orderItems.orderId, orderId),
               eq(orderItems.phoneModelId, group.phoneModelId),
             ),
           )
-          .run();
+      )[0];
+      if (!line || !Number.isFinite(line.unitPrice) || line.unitPrice <= 0) {
+        throw badRequest(MESSAGES.orderPricesMissing, "items");
+      }
+      const quantity = Number(group.count);
+      if (line.quantity !== quantity) {
+        await tx
+          .update(orderItems)
+          .set({ quantity })
+          .where(
+            and(
+              eq(orderItems.orderId, orderId),
+              eq(orderItems.phoneModelId, group.phoneModelId),
+            ),
+          );
       }
     }
 
-    tx.update(orders)
+    await tx
+      .update(orders)
       .set({ status: "packed", packedAt: new Date().toISOString() })
-      .where(eq(orders.id, orderId))
-      .run();
+      .where(eq(orders.id, orderId));
   });
 
-  logAudit({
+  void logAudit({
     userId: actor.id,
     action: "order.pack",
     entityType: "order",
@@ -706,5 +696,5 @@ packingRouter.post("/packing/orders/:id/pack", (req, res) => {
     details: { orderNumber },
   });
 
-  res.json(buildPackingDetail(orderId, isManager));
+  res.json(await buildPackingDetail(orderId, isManager));
 });

@@ -42,10 +42,9 @@ import {
 
 export const ordersRouter = Router();
 
-// Orders management is admin/manager only. Employees scan IMEIs via /packing/orders.
 ordersRouter.use("/orders", requireAuth, requireManager);
 
-ordersRouter.get("/orders", (req, res) => {
+ordersRouter.get("/orders", async (req, res) => {
   const list = parseListQuery(req);
   const statusRaw = firstString(req.query.status).trim();
   const customerId = positiveIntParam(req.query.customerId);
@@ -77,15 +76,15 @@ ordersRouter.get("/orders", (req, res) => {
     "desc",
   );
 
-  const totalRow = db
+  const totalRows = await db
     .select({ count: sql<number>`count(*)` })
     .from(orders)
     .innerJoin(customers, eq(customers.id, orders.customerId))
     .leftJoin(invoices, eq(invoices.orderId, orders.id))
-    .where(filters)
-    .get();
+    .where(filters);
+  const totalRow = totalRows[0];
 
-  const rows = db
+  const rows = await db
     .select({
       id: orders.id,
       orderNumber: orders.orderNumber,
@@ -118,8 +117,7 @@ ordersRouter.get("/orders", (req, res) => {
       desc(orders.id),
     )
     .limit(list.pageSize)
-    .offset(offsetOf(list))
-    .all();
+    .offset(offsetOf(list));
 
   const items = rows.map((row) => ({
     ...row,
@@ -133,13 +131,12 @@ ordersRouter.get("/orders", (req, res) => {
   res.json(paged(items, Number(totalRow?.count ?? 0), list));
 });
 
-ordersRouter.get("/orders/next-number", (_req, res) => {
+ordersRouter.get("/orders/next-number", async (_req, res) => {
   const prefix = `ORD-${todayIsoDate().replace(/-/g, "")}-`;
-  const rows = db
+  const rows = await db
     .select({ orderNumber: orders.orderNumber })
     .from(orders)
-    .where(like(orders.orderNumber, `${prefix}%`))
-    .all();
+    .where(like(orders.orderNumber, `${prefix}%`));
 
   let highest = 0;
   for (const row of rows) {
@@ -151,19 +148,18 @@ ordersRouter.get("/orders/next-number", (_req, res) => {
 });
 
 /**
- * Create an order. The manager only picks the customer (and the order number);
- * employees scan the IMEIs into the draft order afterwards, and the manager
- * sets the selling prices when reviewing it.
+ * Create an order (customer only).
  */
-ordersRouter.post("/orders", (req, res) => {
+ordersRouter.post("/orders", async (req, res) => {
   const actor = currentUser(req);
   const input = parseBody(createOrderInputSchema, req.body);
 
-  const existing = db
-    .select({ id: orders.id })
-    .from(orders)
-    .where(eq(orders.orderNumber, input.orderNumber))
-    .get();
+  const existing = (
+    await db
+      .select({ id: orders.id })
+      .from(orders)
+      .where(eq(orders.orderNumber, input.orderNumber))
+  )[0];
 
   if (existing) {
     throw conflict(
@@ -173,27 +169,29 @@ ordersRouter.post("/orders", (req, res) => {
     );
   }
 
-  const customer = db
-    .select({ id: customers.id, name: customers.name })
-    .from(customers)
-    .where(eq(customers.id, input.customerId))
-    .get();
+  const customer = (
+    await db
+      .select({ id: customers.id, name: customers.name })
+      .from(customers)
+      .where(eq(customers.id, input.customerId))
+  )[0];
   if (!customer) {
     throw badRequest("Select an existing customer.", "customerId");
   }
 
-  const created = db
-    .insert(orders)
-    .values({
-      orderNumber: input.orderNumber,
-      customerId: customer.id,
-      createdAt: new Date().toISOString(),
-      status: "draft",
-    })
-    .returning()
-    .get();
+  const created = (
+    await db
+      .insert(orders)
+      .values({
+        orderNumber: input.orderNumber,
+        customerId: customer.id,
+        createdAt: new Date().toISOString(),
+        status: "draft",
+      })
+      .returning()
+  )[0];
 
-  logAudit({
+  void logAudit({
     userId: actor.id,
     action: "order.create",
     entityType: "order",
@@ -205,22 +203,22 @@ ordersRouter.post("/orders", (req, res) => {
     },
   });
 
-  res.status(201).json(buildOrderDetail(created.id));
+  res.status(201).json(await buildOrderDetail(created.id));
 });
 
-ordersRouter.get("/orders/:id", (req, res) => {
+ordersRouter.get("/orders/:id", async (req, res) => {
   const id = parseId(req.params.id, "order id");
-  const detail = buildOrderDetail(id);
+  const detail = await buildOrderDetail(id);
   if (!detail) throw notFound(MESSAGES.orderNotFound, "ORDER_NOT_FOUND");
   res.json(detail);
 });
 
-ordersRouter.patch("/orders/:id", (req, res) => {
+ordersRouter.patch("/orders/:id", async (req, res) => {
   const actor = currentUser(req);
   const id = parseId(req.params.id, "order id");
   const input = parseBody(orderCustomerUpdateInputSchema, req.body);
 
-  const order = db.select().from(orders).where(eq(orders.id, id)).get();
+  const order = (await db.select().from(orders).where(eq(orders.id, id)))[0];
   if (!order) throw notFound(MESSAGES.orderNotFound, "ORDER_NOT_FOUND");
   if (order.status === "invoiced") {
     throw conflict(MESSAGES.orderLocked, "ORDER_LOCKED");
@@ -228,33 +226,30 @@ ordersRouter.patch("/orders/:id", (req, res) => {
   if (order.status !== "draft") {
     throw conflict(MESSAGES.orderEditDraft, "ORDER_NOT_DRAFT");
   }
-  const assigned = db
+  const assignedRows = await db
     .select({ count: sql<number>`count(*)` })
     .from(inventoryItems)
-    .where(eq(inventoryItems.orderId, id))
-    .get();
-  if (Number(assigned?.count ?? 0) > 0) {
+    .where(eq(inventoryItems.orderId, id));
+  if (Number(assignedRows[0]?.count ?? 0) > 0) {
     throw conflict(
       "This order already has scanned IMEIs. Release them before changing the customer.",
       "ORDER_HAS_UNITS",
     );
   }
 
-  const customer = db
-    .select({ id: customers.id, name: customers.name })
-    .from(customers)
-    .where(eq(customers.id, input.customerId))
-    .get();
+  const customer = (
+    await db
+      .select({ id: customers.id, name: customers.name })
+      .from(customers)
+      .where(eq(customers.id, input.customerId))
+  )[0];
   if (!customer) {
     throw badRequest("Select an existing customer.", "customerId");
   }
 
-  db.update(orders)
-    .set({ customerId: customer.id })
-    .where(eq(orders.id, id))
-    .run();
+  await db.update(orders).set({ customerId: customer.id }).where(eq(orders.id, id));
 
-  logAudit({
+  void logAudit({
     userId: actor.id,
     action: "order.update",
     entityType: "order",
@@ -267,37 +262,36 @@ ordersRouter.patch("/orders/:id", (req, res) => {
     },
   });
 
-  res.json(buildOrderDetail(id));
+  res.json(await buildOrderDetail(id));
 });
 
-ordersRouter.delete("/orders/:id", (req, res) => {
+ordersRouter.delete("/orders/:id", async (req, res) => {
   const actor = currentUser(req);
   const id = parseId(req.params.id, "order id");
 
-  const order = db.select().from(orders).where(eq(orders.id, id)).get();
+  const order = (await db.select().from(orders).where(eq(orders.id, id)))[0];
   if (!order) throw notFound(MESSAGES.orderNotFound, "ORDER_NOT_FOUND");
   if (order.status === "invoiced") {
     throw conflict(MESSAGES.orderLocked, "ORDER_LOCKED");
   }
 
   let releasedUnits = 0;
-  db.transaction((tx) => {
-    const assigned = tx
+  await db.transaction(async (tx) => {
+    const assignedRows = await tx
       .select({ count: sql<number>`count(*)` })
       .from(inventoryItems)
-      .where(eq(inventoryItems.orderId, id))
-      .get();
-    releasedUnits = Number(assigned?.count ?? 0);
+      .where(eq(inventoryItems.orderId, id));
+    releasedUnits = Number(assignedRows[0]?.count ?? 0);
 
-    tx.update(inventoryItems)
+    await tx
+      .update(inventoryItems)
       .set({ status: "in_stock", soldAt: null, orderId: null })
-      .where(eq(inventoryItems.orderId, id))
-      .run();
-    tx.delete(orderItems).where(eq(orderItems.orderId, id)).run();
-    tx.delete(orders).where(eq(orders.id, id)).run();
+      .where(eq(inventoryItems.orderId, id));
+    await tx.delete(orderItems).where(eq(orderItems.orderId, id));
+    await tx.delete(orders).where(eq(orders.id, id));
   });
 
-  logAudit({
+  void logAudit({
     userId: actor.id,
     action: "order.delete",
     entityType: "order",
@@ -312,32 +306,28 @@ ordersRouter.delete("/orders/:id", (req, res) => {
   res.json({ ok: true, releasedUnits });
 });
 
-/**
- * Set (or change) the selling price for a phone type that has scanned IMEIs
- * in this order. Upserts the priced line: its quantity always mirrors the
- * number of scanned IMEIs of that type.
- */
-ordersRouter.post("/orders/:id/items", (req, res) => {
+ordersRouter.post("/orders/:id/items", async (req, res) => {
   const actor = currentUser(req);
   const orderId = parseId(req.params.id, "order id");
   const input = parseBody(orderItemPriceInputSchema, req.body);
 
-  const order = db.select().from(orders).where(eq(orders.id, orderId)).get();
+  const order = (await db.select().from(orders).where(eq(orders.id, orderId)))[0];
   if (!order) throw notFound(MESSAGES.orderNotFound, "ORDER_NOT_FOUND");
   if (order.status === "invoiced") {
     throw conflict(MESSAGES.orderLocked, "ORDER_LOCKED");
   }
 
-  const model = db
-    .select({ id: phoneModels.id, modelName: phoneModels.modelName })
-    .from(phoneModels)
-    .where(eq(phoneModels.id, input.phoneModelId))
-    .get();
+  const model = (
+    await db
+      .select({ id: phoneModels.id, modelName: phoneModels.modelName })
+      .from(phoneModels)
+      .where(eq(phoneModels.id, input.phoneModelId))
+  )[0];
   if (!model) {
     throw badRequest(MESSAGES.modelNotFound, "phoneModelId");
   }
 
-  const scanned = db
+  const scannedRows = await db
     .select({ count: sql<number>`count(*)` })
     .from(inventoryItems)
     .where(
@@ -345,46 +335,47 @@ ordersRouter.post("/orders/:id/items", (req, res) => {
         eq(inventoryItems.orderId, orderId),
         eq(inventoryItems.phoneModelId, model.id),
       ),
-    )
-    .get();
-  const scannedCount = Number(scanned?.count ?? 0);
+    );
+  const scannedCount = Number(scannedRows[0]?.count ?? 0);
   if (scannedCount <= 0) {
     throw conflict(MESSAGES.orderItemNoUnits, "ORDER_ITEM_NO_UNITS", "phoneModelId");
   }
 
-  const existing = db
-    .select()
-    .from(orderItems)
-    .where(
-      and(
-        eq(orderItems.orderId, orderId),
-        eq(orderItems.phoneModelId, model.id),
-      ),
-    )
-    .get();
+  const existing = (
+    await db
+      .select()
+      .from(orderItems)
+      .where(
+        and(
+          eq(orderItems.orderId, orderId),
+          eq(orderItems.phoneModelId, model.id),
+        ),
+      )
+  )[0];
 
   let itemId: number;
   if (existing) {
-    db.update(orderItems)
+    await db
+      .update(orderItems)
       .set({ quantity: scannedCount, unitPrice: input.unitPrice })
-      .where(eq(orderItems.id, existing.id))
-      .run();
+      .where(eq(orderItems.id, existing.id));
     itemId = existing.id;
   } else {
-    const created = db
-      .insert(orderItems)
-      .values({
-        orderId,
-        phoneModelId: model.id,
-        quantity: scannedCount,
-        unitPrice: input.unitPrice,
-      })
-      .returning()
-      .get();
+    const created = (
+      await db
+        .insert(orderItems)
+        .values({
+          orderId,
+          phoneModelId: model.id,
+          quantity: scannedCount,
+          unitPrice: input.unitPrice,
+        })
+        .returning()
+    )[0];
     itemId = created.id;
   }
 
-  logAudit({
+  void logAudit({
     userId: actor.id,
     action: existing ? "order.item_update" : "order.item_add",
     entityType: "order",
@@ -400,37 +391,37 @@ ordersRouter.post("/orders/:id/items", (req, res) => {
     },
   });
 
-  res.status(existing ? 200 : 201).json(buildOrderDetail(orderId));
+  res.status(existing ? 200 : 201).json(await buildOrderDetail(orderId));
 });
 
-/** Change the selling price of an already priced phone type. */
-ordersRouter.patch("/orders/:id/items/:itemId", (req, res) => {
+ordersRouter.patch("/orders/:id/items/:itemId", async (req, res) => {
   const actor = currentUser(req);
   const orderId = parseId(req.params.id, "order id");
   const itemId = parseId(req.params.itemId, "order item id");
   const input = parseBody(orderItemUpdateInputSchema, req.body);
 
-  const order = db.select().from(orders).where(eq(orders.id, orderId)).get();
+  const order = (await db.select().from(orders).where(eq(orders.id, orderId)))[0];
   if (!order) throw notFound(MESSAGES.orderNotFound, "ORDER_NOT_FOUND");
   if (order.status === "invoiced") {
     throw conflict(MESSAGES.orderLocked, "ORDER_LOCKED");
   }
 
-  const line = db
-    .select({
-      id: orderItems.id,
-      phoneModelId: orderItems.phoneModelId,
-      quantity: orderItems.quantity,
-      unitPrice: orderItems.unitPrice,
-      modelName: phoneModels.modelName,
-    })
-    .from(orderItems)
-    .innerJoin(phoneModels, eq(phoneModels.id, orderItems.phoneModelId))
-    .where(and(eq(orderItems.id, itemId), eq(orderItems.orderId, orderId)))
-    .get();
+  const line = (
+    await db
+      .select({
+        id: orderItems.id,
+        phoneModelId: orderItems.phoneModelId,
+        quantity: orderItems.quantity,
+        unitPrice: orderItems.unitPrice,
+        modelName: phoneModels.modelName,
+      })
+      .from(orderItems)
+      .innerJoin(phoneModels, eq(phoneModels.id, orderItems.phoneModelId))
+      .where(and(eq(orderItems.id, itemId), eq(orderItems.orderId, orderId)))
+  )[0];
   if (!line) throw notFound("Order item not found.", "ORDER_ITEM_NOT_FOUND");
 
-  const scanned = db
+  const scannedRows = await db
     .select({ count: sql<number>`count(*)` })
     .from(inventoryItems)
     .where(
@@ -438,16 +429,15 @@ ordersRouter.patch("/orders/:id/items/:itemId", (req, res) => {
         eq(inventoryItems.orderId, orderId),
         eq(inventoryItems.phoneModelId, line.phoneModelId),
       ),
-    )
-    .get();
-  const scannedCount = Number(scanned?.count ?? 0);
+    );
+  const scannedCount = Number(scannedRows[0]?.count ?? 0);
 
-  db.update(orderItems)
+  await db
+    .update(orderItems)
     .set({ unitPrice: input.unitPrice, quantity: Math.max(1, scannedCount) })
-    .where(eq(orderItems.id, itemId))
-    .run();
+    .where(eq(orderItems.id, itemId));
 
-  logAudit({
+  void logAudit({
     userId: actor.id,
     action: "order.item_update",
     entityType: "order",
@@ -463,5 +453,5 @@ ordersRouter.patch("/orders/:id/items/:itemId", (req, res) => {
     },
   });
 
-  res.json(buildOrderDetail(orderId));
+  res.json(await buildOrderDetail(orderId));
 });

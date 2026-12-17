@@ -40,7 +40,6 @@ import {
 
 export const shipmentsRouter = Router();
 
-// Every signed-in role can read shipments (employees see active ones only).
 shipmentsRouter.use("/shipments", requireAuth);
 
 function isManagerRole(role: string): boolean {
@@ -54,9 +53,6 @@ const shipmentListSelect = {
   supplierName: suppliers.name,
   notes: shipments.notes,
   status: shipments.status,
-  // Every count is scoped to the units that actually belong to this shipment.
-  // A phone type is shared across shipments, so aggregating by phone_model_id
-  // would attribute one shipment's stock to every shipment stocking that type.
   modelCount: sql<number>`(select count(distinct ii.phone_model_id) from inventory_items ii where ii.shipment_id = ${shipments.id})`,
   totalUnits: sql<number>`(select count(*) from inventory_items ii where ii.shipment_id = ${shipments.id})`,
   inStock: sql<number>`(select count(*) from inventory_items ii where ii.shipment_id = ${shipments.id} and ii.status = 'in_stock')`,
@@ -73,7 +69,7 @@ function mapShipmentRow<T extends Record<string, unknown>>(row: T) {
   };
 }
 
-shipmentsRouter.get("/shipments", (req, res) => {
+shipmentsRouter.get("/shipments", async (req, res) => {
   const actor = currentUser(req);
   const isManager = isManagerRole(actor.role);
   const list = parseListQuery(req);
@@ -89,13 +85,14 @@ shipmentsRouter.get("/shipments", (req, res) => {
       list.q,
       isManager
         ? [suppliers.name, shipments.notes, shipments.shipmentDate]
-        : [shipments.notes, shipments.shipmentDate, sql`('SHP-' || printf('%04d', ${shipments.id}))`],
+        : [
+            shipments.notes,
+            shipments.shipmentDate,
+            sql`('SHP-' || lpad(${shipments.id}::text, 4, '0'))`,
+          ],
     ),
-    // Supplier filtering and sorting are manager-only: employees never learn
-    // supplier identity through search side channels.
     isManager && supplierId ? eq(shipments.supplierId, supplierId) : undefined,
     dateRangeFilter(shipments.shipmentDate, list),
-    // Employees can only ever see active shipments, whatever they ask for.
     isManager
       ? requestedStatus
         ? eq(shipments.status, requestedStatus)
@@ -115,14 +112,14 @@ shipmentsRouter.get("/shipments", (req, res) => {
     "desc",
   );
 
-  const totalRow = db
+  const totalRows = await db
     .select({ count: sql<number>`count(*)` })
     .from(shipments)
     .innerJoin(suppliers, eq(suppliers.id, shipments.supplierId))
-    .where(filters)
-    .get();
+    .where(filters);
+  const totalRow = totalRows[0];
 
-  const rows = db
+  const rows = await db
     .select(shipmentListSelect)
     .from(shipments)
     .innerJoin(suppliers, eq(suppliers.id, shipments.supplierId))
@@ -132,14 +129,12 @@ shipmentsRouter.get("/shipments", (req, res) => {
       desc(shipments.id),
     )
     .limit(list.pageSize)
-    .offset(offsetOf(list))
-    .all();
+    .offset(offsetOf(list));
 
   res.json(
     paged(
       rows.map((row) => ({
         ...mapShipmentRow(row),
-        // Employees only get shipment identity and counts, never supplier data.
         supplierId: isManager ? row.supplierId : null,
         supplierName: isManager ? row.supplierName : null,
       })),
@@ -149,32 +144,34 @@ shipmentsRouter.get("/shipments", (req, res) => {
   );
 });
 
-shipmentsRouter.post("/shipments", requireManager, (req, res) => {
+shipmentsRouter.post("/shipments", requireManager, async (req, res) => {
   const actor = currentUser(req);
   const input = parseBody(shipmentFormSchema, req.body);
   const notes = input.notes && input.notes.length > 0 ? input.notes : null;
 
-  const supplier = db
-    .select({ id: suppliers.id, name: suppliers.name })
-    .from(suppliers)
-    .where(eq(suppliers.id, input.supplierId))
-    .get();
+  const supplier = (
+    await db
+      .select({ id: suppliers.id, name: suppliers.name })
+      .from(suppliers)
+      .where(eq(suppliers.id, input.supplierId))
+  )[0];
   if (!supplier) {
     throw badRequest("Select an existing supplier.", "supplierId");
   }
 
-  const created = db
-    .insert(shipments)
-    .values({
-      shipmentDate: input.shipmentDate,
-      supplierId: supplier.id,
-      notes,
-      status: "active",
-    })
-    .returning()
-    .get();
+  const created = (
+    await db
+      .insert(shipments)
+      .values({
+        shipmentDate: input.shipmentDate,
+        supplierId: supplier.id,
+        notes,
+        status: "active",
+      })
+      .returning()
+  )[0];
 
-  logAudit({
+  void logAudit({
     userId: actor.id,
     action: "shipment.create",
     entityType: "shipment",
@@ -198,27 +195,28 @@ shipmentsRouter.post("/shipments", requireManager, (req, res) => {
   });
 });
 
-shipmentsRouter.get("/shipments/:id", (req, res) => {
+shipmentsRouter.get("/shipments/:id", async (req, res) => {
   const actor = currentUser(req);
   const isManager = isManagerRole(actor.role);
   const id = parseId(req.params.id, "shipment id");
 
-  const shipment = db
-    .select({
-      id: shipments.id,
-      shipmentDate: shipments.shipmentDate,
-      supplierId: shipments.supplierId,
-      supplierName: suppliers.name,
-      supplierContactPerson: suppliers.contactPerson,
-      supplierPhone: suppliers.phone,
-      supplierEmail: suppliers.email,
-      notes: shipments.notes,
-      status: shipments.status,
-    })
-    .from(shipments)
-    .innerJoin(suppliers, eq(suppliers.id, shipments.supplierId))
-    .where(eq(shipments.id, id))
-    .get();
+  const shipment = (
+    await db
+      .select({
+        id: shipments.id,
+        shipmentDate: shipments.shipmentDate,
+        supplierId: shipments.supplierId,
+        supplierName: suppliers.name,
+        supplierContactPerson: suppliers.contactPerson,
+        supplierPhone: suppliers.phone,
+        supplierEmail: suppliers.email,
+        notes: shipments.notes,
+        status: shipments.status,
+      })
+      .from(shipments)
+      .innerJoin(suppliers, eq(suppliers.id, shipments.supplierId))
+      .where(eq(shipments.id, id))
+  )[0];
   if (!shipment) throw notFound(MESSAGES.shipmentNotFound, "SHIPMENT_NOT_FOUND");
 
   if (!isManager && shipment.status !== "active") {
@@ -230,7 +228,7 @@ shipmentsRouter.get("/shipments/:id", (req, res) => {
     throw forbidden(MESSAGES.shipmentCompletedForbidden);
   }
 
-  const models = db
+  const models = await db
     .select({
       id: phoneModels.id,
       modelName: phoneModels.modelName,
@@ -250,11 +248,16 @@ shipmentsRouter.get("/shipments/:id", (req, res) => {
       ),
     )
     .where(eq(shipmentPhoneModels.shipmentId, id))
-    .groupBy(phoneModels.id)
-    .orderBy(asc(shipmentPhoneModels.id))
-    .all();
+    .groupBy(
+      phoneModels.id,
+      phoneModels.modelName,
+      phoneModels.createdAt,
+      shipmentPhoneModels.id,
+      shipmentPhoneModels.cost,
+    )
+    .orderBy(asc(shipmentPhoneModels.id));
 
-  const items = db
+  const items = await db
     .select({
       id: inventoryItems.id,
       imei: inventoryItems.imei,
@@ -266,12 +269,10 @@ shipmentsRouter.get("/shipments/:id", (req, res) => {
     })
     .from(inventoryItems)
     .where(eq(inventoryItems.shipmentId, id))
-    .orderBy(asc(inventoryItems.imei))
-    .all();
+    .orderBy(asc(inventoryItems.imei));
 
   res.json({
     ...shipment,
-    // Supplier details are manager-only; employees only need stock counts/models.
     supplierId: isManager ? shipment.supplierId : null,
     supplierName: isManager ? shipment.supplierName : null,
     supplierContactPerson: isManager ? shipment.supplierContactPerson : null,
@@ -283,8 +284,6 @@ shipmentsRouter.get("/shipments/:id", (req, res) => {
       total: Number(model.total),
       inStock: Number(model.inStock),
       sold: Number(model.sold),
-      // Employees see stock counts and masked IMEIs (last 6 digits) only —
-      // never the full IMEI inventory or the order an item is linked to.
       imeis: items
         .filter((item) => item.phoneModelId === model.id)
         .map((item) => ({
@@ -296,23 +295,24 @@ shipmentsRouter.get("/shipments/:id", (req, res) => {
   });
 });
 
-shipmentsRouter.patch("/shipments/:id/status", requireManager, (req, res) => {
+shipmentsRouter.patch("/shipments/:id/status", requireManager, async (req, res) => {
   const actor = currentUser(req);
   const id = parseId(req.params.id, "shipment id");
   const input = parseBody(shipmentStatusUpdateSchema, req.body);
 
-  const current = db
-    .select({
-      id: shipments.id,
-      shipmentDate: shipments.shipmentDate,
-      supplierId: shipments.supplierId,
-      supplierName: suppliers.name,
-      status: shipments.status,
-    })
-    .from(shipments)
-    .innerJoin(suppliers, eq(suppliers.id, shipments.supplierId))
-    .where(eq(shipments.id, id))
-    .get();
+  const current = (
+    await db
+      .select({
+        id: shipments.id,
+        shipmentDate: shipments.shipmentDate,
+        supplierId: shipments.supplierId,
+        supplierName: suppliers.name,
+        status: shipments.status,
+      })
+      .from(shipments)
+      .innerJoin(suppliers, eq(suppliers.id, shipments.supplierId))
+      .where(eq(shipments.id, id))
+  )[0];
   if (!current) throw notFound(MESSAGES.shipmentNotFound, "SHIPMENT_NOT_FOUND");
 
   if (current.status === input.status) {
@@ -320,17 +320,11 @@ shipmentsRouter.patch("/shipments/:id/status", requireManager, (req, res) => {
     return;
   }
 
-  db.update(shipments)
-    .set({ status: input.status })
-    .where(eq(shipments.id, id))
-    .run();
+  await db.update(shipments).set({ status: input.status }).where(eq(shipments.id, id));
 
-  logAudit({
+  void logAudit({
     userId: actor.id,
-    action:
-      input.status === "completed"
-        ? "shipment.complete"
-        : "shipment.reactivate",
+    action: input.status === "completed" ? "shipment.complete" : "shipment.reactivate",
     entityType: "shipment",
     entityId: id,
     details: {
@@ -345,52 +339,34 @@ shipmentsRouter.patch("/shipments/:id/status", requireManager, (req, res) => {
   res.json({ ...current, status: input.status });
 });
 
-/**
- * Delete an accidental shipment. Only an active shipment with no sold/invoiced
- * IMEIs can be deleted; its unsold in-stock IMEIs and phone-type links are
- * removed with it (child-first, one transaction).
- */
-shipmentsRouter.delete("/shipments/:id", requireManager, (req, res) => {
+shipmentsRouter.delete("/shipments/:id", requireManager, async (req, res) => {
   const actor = currentUser(req);
   const id = parseId(req.params.id, "shipment id");
 
-  const shipment = db
-    .select({
-      id: shipments.id,
-      status: shipments.status,
-      supplierId: shipments.supplierId,
-      shipmentDate: shipments.shipmentDate,
-    })
-    .from(shipments)
-    .where(eq(shipments.id, id))
-    .get();
+  const shipment = (
+    await db
+      .select({
+        id: shipments.id,
+        status: shipments.status,
+        supplierId: shipments.supplierId,
+        shipmentDate: shipments.shipmentDate,
+      })
+      .from(shipments)
+      .where(eq(shipments.id, id))
+  )[0];
   if (!shipment) throw notFound(MESSAGES.shipmentNotFound, "SHIPMENT_NOT_FOUND");
 
   if (shipment.status !== "active") {
     throw conflict(MESSAGES.shipmentNotDeletable, "SHIPMENT_NOT_ACTIVE");
   }
 
-  const modelIds = db
-    .select({ phoneModelId: shipmentPhoneModels.phoneModelId })
-    .from(shipmentPhoneModels)
-    .where(eq(shipmentPhoneModels.shipmentId, id))
-    .all()
-    .map((row) => row.phoneModelId);
-
-  // Only this shipment's own units matter: a shared phone type stocked on other
-  // shipments must never block or be removed by deleting this one.
-  const soldCount = Number(
-    db
-      .select({ count: sql<number>`count(*)` })
-      .from(inventoryItems)
-      .where(
-        and(
-          eq(inventoryItems.shipmentId, id),
-          eq(inventoryItems.status, "sold"),
-        ),
-      )
-      .get()?.count ?? 0,
-  );
+  const soldRows = await db
+    .select({ count: sql<number>`count(*)` })
+    .from(inventoryItems)
+    .where(
+      and(eq(inventoryItems.shipmentId, id), eq(inventoryItems.status, "sold")),
+    );
+  const soldCount = Number(soldRows[0]?.count ?? 0);
 
   if (soldCount > 0) {
     throw conflict(MESSAGES.shipmentHasSold, "SHIPMENT_HAS_SOLD");
@@ -398,21 +374,21 @@ shipmentsRouter.delete("/shipments/:id", requireManager, (req, res) => {
 
   let removedImeis = 0;
   let removedModels = 0;
-  db.transaction((tx) => {
-    const removed = tx
+  await db.transaction(async (tx) => {
+    const removed = await tx
       .delete(inventoryItems)
       .where(eq(inventoryItems.shipmentId, id))
-      .run();
-    removedImeis = removed.changes;
-    const links = tx
+      .returning({ id: inventoryItems.id });
+    removedImeis = removed.length;
+    const links = await tx
       .delete(shipmentPhoneModels)
       .where(eq(shipmentPhoneModels.shipmentId, id))
-      .run();
-    removedModels = links.changes;
-    tx.delete(shipments).where(eq(shipments.id, id)).run();
+      .returning({ id: shipmentPhoneModels.id });
+    removedModels = links.length;
+    await tx.delete(shipments).where(eq(shipments.id, id));
   });
 
-  logAudit({
+  void logAudit({
     userId: actor.id,
     action: "shipment.delete",
     entityType: "shipment",
