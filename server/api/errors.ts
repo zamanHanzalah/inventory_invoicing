@@ -79,7 +79,7 @@ export function parseId(raw: string, label = "id"): number {
 }
 
 /** Turns Postgres constraint violations into the same friendly messages the UI shows. */
-export function translateSqliteError(error: unknown): AppError | null {
+export function translatePostgresError(error: unknown): AppError | null {
   if (!error || typeof error !== "object") return null;
   const code = String((error as { code?: unknown }).code ?? "");
   const message = String((error as { message?: unknown }).message ?? "");
@@ -234,7 +234,7 @@ export function errorHandler(
       fields,
     );
   } else {
-    const translated = translateSqliteError(error);
+    const translated = translatePostgresError(error);
     if (translated) {
       appError = translated;
     } else {

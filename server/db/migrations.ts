@@ -5,7 +5,7 @@ import type { Pool } from "pg";
  * CREATE INDEX IF NOT EXISTS / CREATE OR REPLACE FUNCTION / DO-block triggers).
  * They are applied once per boot — cheap and safe to replay.
  *
- * The triggers mirror the SQLite guarantees:
+ * The triggers preserve the same guarantees the schema always had:
  *  - `invoices` is immutable after creation (no UPDATE / DELETE)
  *  - `audit_logs` is append-only (no UPDATE / DELETE)
  */
@@ -189,6 +189,21 @@ CREATE TRIGGER audit_logs_no_update BEFORE UPDATE ON audit_logs
 DROP TRIGGER IF EXISTS audit_logs_no_delete ON audit_logs;
 CREATE TRIGGER audit_logs_no_delete BEFORE DELETE ON audit_logs
   FOR EACH ROW EXECUTE FUNCTION audit_logs_append_only();
+
+-- Defense in depth: the app connects directly as the table owner (which
+-- bypasses RLS), so enabling RLS with no policies keeps the Supabase Data API
+-- (anon/authenticated) shut out even if grants were ever added by mistake.
+ALTER TABLE suppliers ENABLE ROW LEVEL SECURITY;
+ALTER TABLE customers ENABLE ROW LEVEL SECURITY;
+ALTER TABLE users ENABLE ROW LEVEL SECURITY;
+ALTER TABLE shipments ENABLE ROW LEVEL SECURITY;
+ALTER TABLE phone_models ENABLE ROW LEVEL SECURITY;
+ALTER TABLE shipment_phone_models ENABLE ROW LEVEL SECURITY;
+ALTER TABLE orders ENABLE ROW LEVEL SECURITY;
+ALTER TABLE invoices ENABLE ROW LEVEL SECURITY;
+ALTER TABLE inventory_items ENABLE ROW LEVEL SECURITY;
+ALTER TABLE order_items ENABLE ROW LEVEL SECURITY;
+ALTER TABLE audit_logs ENABLE ROW LEVEL SECURITY;
 `;
 
 /** Applies the schema + trigger DDL. Idempotent. */

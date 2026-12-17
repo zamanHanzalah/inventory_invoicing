@@ -5,9 +5,9 @@ import { patchAsPage, postAsPage } from "./fixtures/csrf";
 
 test.describe.configure({ timeout: 60_000 });
 
-test.beforeAll(() => {
-  ensureE2eAdmin();
-  ensureSecurityTestUsers();
+test.beforeAll(async () => {
+  await ensureE2eAdmin();
+  await ensureSecurityTestUsers();
 });
 
 async function signIn(page: Page, username: string, password: string) {
@@ -142,5 +142,5 @@ test("manager cannot escalate privileges, health leaks nothing, CSRF and login r
   await signIn(page, E2E_ADMIN.username, E2E_ADMIN.password);
   const adminHealth = await page.request.get("/api/health");
   const adminHealthJson = (await adminHealth.json()) as Record<string, unknown>;
-  expect(adminHealthJson.database).toBe("database.sqlite");
+  expect(adminHealthJson.database).toBe("supabase-postgres");
 });

@@ -4,8 +4,8 @@ import { deleteAsPage, patchAsPage, postAsPage } from "./fixtures/csrf";
 
 test.describe.configure({ timeout: 60_000 });
 
-test.beforeAll(() => {
-  ensureE2eAdmin();
+test.beforeAll(async () => {
+  await ensureE2eAdmin();
 });
 
 /** Sign in through the real login screen with the given credentials. */

@@ -213,7 +213,7 @@ export default function Database() {
       <PageHeader
         eyebrow="Administration · Admin only"
         title="Database"
-        description="Inspect the local SQLite tables and clear operational data. Users and audit history are protected and are never deleted; invoiced orders and invoices can be cleared for testing."
+        description="Inspect the Postgres tables and clear operational data. Users and audit history are protected and are never deleted; invoiced orders and invoices can be cleared for testing."
       />
 
       <div className="mb-5 flex items-start gap-3 rounded-3xl border border-[hsl(36_80%_70%)] bg-[hsl(36_92%_93%)] p-4 text-[hsl(26_72%_24%)]">

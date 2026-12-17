@@ -4,8 +4,8 @@ import { deleteAsPage, postAsPage } from "./fixtures/csrf";
 
 test.describe.configure({ timeout: 90_000 });
 
-test.beforeAll(() => {
-  ensureE2eAdmin();
+test.beforeAll(async () => {
+  await ensureE2eAdmin();
 });
 
 async function signIn(page: Page) {
