@@ -1,4 +1,4 @@
-import type { Pool } from "pg";
+import type { Pool, PoolClient } from "pg";
 
 /**
  * Postgres migrations are plain, idempotent DDL (CREATE TABLE IF NOT EXISTS /
@@ -8,6 +8,14 @@ import type { Pool } from "pg";
  * The triggers preserve the same guarantees the schema always had:
  *  - `invoices` is immutable after creation (no UPDATE / DELETE)
  *  - `audit_logs` is append-only (no UPDATE / DELETE)
+ *
+ * Concurrency: several app instances (e.g. Vercel serverless cold starts)
+ * can boot at the same moment and all call this. Replaying ALTER TABLE ...
+ * ENABLE ROW LEVEL SECURITY / DROP TRIGGER concurrently takes conflicting
+ * ACCESS EXCLUSIVE locks on the same relations and Postgres can abort one
+ * with "deadlock detected". A transaction-scoped advisory lock serialises the
+ * whole DDL payload so only one instance runs it at a time; the others wait
+ * briefly and then replay the now no-op DDL.
  */
 
 const DDL = `
@@ -206,9 +214,56 @@ ALTER TABLE order_items ENABLE ROW LEVEL SECURITY;
 ALTER TABLE audit_logs ENABLE ROW LEVEL SECURITY;
 `;
 
+/** Arbitrary, fixed key for pg_advisory_xact_lock (shared by all instances). */
+const MIGRATION_LOCK_KEY = 724_910_337;
+
+const TRANSIENT_SQLSTATE = new Set(["40P01", "55P03", "57014", "23505"]);
+
+function isTransientMigrationError(error: unknown): boolean {
+  const code = String((error as { code?: unknown } | null)?.code ?? "");
+  if (TRANSIENT_SQLSTATE.has(code)) return true;
+  const message = String((error as { message?: unknown } | null)?.message ?? "");
+  return /deadlock detected|could not obtain lock|lock timeout|tuple concurrently updated/i.test(
+    message,
+  );
+}
+
+async function applyDdlWithLock(pool: Pool): Promise<void> {
+  const client: PoolClient = await pool.connect();
+  try {
+    await client.query("BEGIN");
+    // Serialise concurrent boots: only one instance runs the DDL payload.
+    await client.query("SELECT pg_advisory_xact_lock($1)", [MIGRATION_LOCK_KEY]);
+    await client.query(DDL);
+    await client.query("COMMIT");
+  } catch (error) {
+    await client.query("ROLLBACK").catch(() => undefined);
+    throw error;
+  } finally {
+    client.release();
+  }
+}
+
 /** Applies the schema + trigger DDL. Idempotent. */
 export async function runMigrations(pool: Pool): Promise<void> {
-  await pool.query(DDL);
+  // A second instance can still race a statement started just before we
+  // acquired the lock; retry the whole payload a few times on transient lock
+  // errors (the DDL is idempotent so re-running is safe).
+  const attempts = 4;
+  for (let attempt = 1; attempt <= attempts; attempt += 1) {
+    try {
+      await applyDdlWithLock(pool);
+      return;
+    } catch (error) {
+      if (attempt === attempts || !isTransientMigrationError(error)) throw error;
+      const delayMs = attempt * 400;
+      console.warn(
+        `[db] migration attempt ${attempt} hit a transient lock error — retrying in ${delayMs}ms:`,
+        (error as { message?: unknown }).message,
+      );
+      await new Promise((resolve) => setTimeout(resolve, delayMs));
+    }
+  }
 }
 
 export function migrationCount(): number {

@@ -13,11 +13,14 @@ import { ensureDatabase } from "../server/db/client";
  * exists in dev — `vite build` is a static bundle — so on Vercel every
  * `/api/*` request is routed here by `vercel.json` instead.
  *
- * `vercel.json` rewrites `/api/:path*` to this function. The original browser
- * URL is recovered from `x-vercel-original-href` / `x-forwarded-uri` when
- * Vercel rewrote `req.url` to the destination; the request is then re-prefixed
- * with `/api` if needed and handed to the Express app mounted at `/api`. The
- * routers always see the same prefix-free paths they see in dev.
+ * `vercel.json` rewrites `/api/:path*` to this function. When Vercel invokes a
+ * Node function it sets `req.url` to the matched rewrite destination
+ * (`/api/index`), and the original URL the browser requested arrives in the
+ * `x-vercel-original-href` / `x-forwarded-uri` headers (when the call came
+ * through the platform router rather than a direct function invocation). The
+ * original pathname/search is recovered, prefixed with `/api`, and handed to
+ * Express mounted at `/api` so the routers see the same prefix-free paths as
+ * in dev.
  */
 
 type ApiHandler = express.Express;
@@ -45,54 +48,111 @@ function getApp(): Promise<ApiHandler> {
   return ready;
 }
 
+function firstHeader(value: string | string[] | undefined): string | undefined {
+  if (Array.isArray(value)) return value[0];
+  return value;
+}
+
+function parsePath(
+  value: string,
+  base = "http://localhost",
+): { pathname: string; search: string } | null {
+  try {
+    const parsed = new URL(value, base);
+    return { pathname: parsed.pathname, search: parsed.search };
+  } catch {
+    return null;
+  }
+}
+
 /**
- * Vercel sets `x-vercel-original-href` (and/or `x-forwarded-uri`) to the URL
- * the browser requested — the reliable source for the original path behind a
- * rewrite. Falls back to the raw `req.url` when absent.
+ * Recovers the browser-requested path+query for this request.
+ *
+ * Vercel rewrites `/api/:path*` to `/api/index`, so the raw `req.url` after
+ * the rewrite no longer identifies the endpoint. `x-vercel-original-href`
+ * (and `x-forwarded-uri`) carry the original URL. The destination is then
+ * mapped back to its `/api/...` source path:
+ *   /api/index            → /api
+ *   /api/index/auth/me    → /api/auth/me
+ * A request that arrives with a path besides the destination (e.g. an
+ * invocation made directly against the function) is passed through as-is.
  */
 function resolveOriginalUrl(req: IncomingMessage): string {
   for (const header of ["x-vercel-original-href", "x-forwarded-uri"] as const) {
-    const value = req.headers[header];
-    if (typeof value === "string" && value) {
-      try {
-        const parsed = new URL(value, "http://localhost");
-        return `${parsed.pathname}${parsed.search}`;
-      } catch {
-        // Unparsable — keep looking.
-      }
+    const raw = firstHeader(req.headers[header] as string | string[] | undefined);
+    if (typeof raw === "string" && raw) {
+      const parsed = parsePath(raw);
+      if (parsed) return `${parsed.pathname}${parsed.search}`;
     }
   }
-  const url = req.url ?? "/";
-  const queryIndex = url.indexOf("?");
-  const pathname = queryIndex === -1 ? url : url.slice(0, queryIndex);
-  const search = queryIndex === -1 ? "" : url.slice(queryIndex);
-  // If no header told us the original path and the rewrite left us at the
-  // destination, treat the destination as the API root.
+  const rawUrl = req.url ?? "/";
+  const parsed = parsePath(rawUrl, "http://localhost") ?? {
+    pathname: rawUrl,
+    search: "",
+  };
+  const { pathname, search } = parsed;
   if (pathname === "/api/index" || pathname === "/api/index/") {
     return `/api${search}`;
   }
   if (pathname.startsWith("/api/index/")) {
     return `${pathname.replace("/api/index", "/api")}${search}`;
   }
-  return url;
+  return `${pathname}${search}`;
 }
 
-export default async function handler(req: IncomingMessage, res: ServerResponse) {
+function normalizeApiUrl(url: string): string {
+  // Ensure the URL starts with exactly one `/api` prefix, then pass the rest
+  // through untouched. `x-vercel-original-href` is a full URL path which may
+  // include a query string.
+  let path = url;
+  let search = "";
+  const queryIndex = path.indexOf("?");
+  if (queryIndex !== -1) {
+    search = path.slice(queryIndex);
+    path = path.slice(0, queryIndex);
+  }
+
+  // Collapse any duplicated leading /api prefixes.
+  while (path === "/api/api" || path.startsWith("/api/api/")) {
+    path = path.slice(4);
+  }
+  if (path === "/api") return `/api${search}`;
+  if (path.startsWith("/api/")) return `${path}${search}`;
+  if (path === "" || path === "/") return `/api${search}`;
+  if (path.startsWith("/")) return `/api${path}${search}`;
+  return `/api/${path}${search}`;
+}
+
+export default async function handler(
+  req: IncomingMessage,
+  res: ServerResponse,
+): Promise<void> {
   try {
     const app = await getApp();
 
-    // Normalise: the Express app is mounted at `/api` so it must receive a URL
-    // that starts with `/api`. Recover the original path when Vercel rewrote it
-    // to `/api/index`, then make sure the prefix is present exactly once.
-    let url = resolveOriginalUrl(req);
-    if (!url.startsWith("/api")) {
-      url = `/api${url.startsWith("/") ? "" : "/"}${url}`;
-    }
-    req.url = url;
+    // Ensure the Express app, mounted at `/api`, receives a URL that starts
+    // with `/api`. The original path is recovered from the rewrite headers
+    // first, then normalized to exactly one `/api` prefix.
+    req.url = normalizeApiUrl(resolveOriginalUrl(req));
 
     app(req as never, res as never);
   } catch (error) {
+    // Surface the cause in the function logs (Vercel Logs / Runtime Logs) and
+    // return a JSON error the UI can show — most 500s here are a missing or
+    // unreachable DATABASE_URL, or a cold-start DB bootstrap failure.
+    const detail = error instanceof Error ? error.message : String(error);
     console.error("[api] serverless bootstrap failed:", error);
+    console.error(
+      "[api] bootstrap context:",
+      JSON.stringify({
+        hasDatabaseUrl: Boolean(
+          process.env.DATABASE_URL || process.env.SUPABASE_DB_URL,
+        ),
+        hasSessionSecret: Boolean(process.env.SESSION_SECRET),
+        hasAppOrigin: Boolean(process.env.APP_ORIGIN),
+        vercelEnv: process.env.VERCEL_ENV ?? null,
+      }),
+    );
     if (!res.headersSent) {
       res.statusCode = 500;
       res.setHeader("Content-Type", "application/json");
@@ -101,10 +161,15 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
           error: {
             code: "INTERNAL_ERROR",
             message:
-              "The server could not reach the database. Check DATABASE_URL and APP_ORIGIN in Vercel.",
+              "The server could not start its database connection. Check DATABASE_URL and APP_ORIGIN in Vercel.",
+            // Not leaked in production responses; useful in preview/dev.
+            detail:
+              process.env.VERCEL_ENV === "production" ? undefined : detail,
           },
         }),
       );
+    } else if (!res.writableEnded) {
+      res.end();
     }
   }
 }

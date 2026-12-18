@@ -98,7 +98,7 @@ export const pool: Pool = new Pool(
           : { rejectUnauthorized: false },
         max: isServerless ? 1 : 10,
         idleTimeoutMillis: isServerless ? 10_000 : 30_000,
-        connectionTimeoutMillis: 10_000,
+        connectionTimeoutMillis: isServerless ? 25_000 : 10_000,
       }
     : {
         // Never connected: any query fails with a helpful message.
@@ -118,8 +118,38 @@ export const db = drizzle(pool, { schema });
 let ready: Promise<void> | null = null;
 
 /**
+ * Transient Postgres/network errors that can occur during a cold start while
+ * several serverless instances boot against the same pooler at once. They are
+ * safe to retry because every bootstrap step is idempotent.
+ */
+function isTransientBootstrapError(error: unknown): boolean {
+  const code = String((error as { code?: unknown } | null)?.code ?? "");
+  const message = String((error as { message?: unknown } | null)?.message ?? "");
+  if (["40P01", "55P03", "57014", "53300", "08000", "08003", "08006"].includes(code)) {
+    return true;
+  }
+  return /deadlock detected|could not obtain lock|connection terminated|timeout expired while waiting for a connection|too many clients|remaining connection slots/i.test(
+    message,
+  );
+}
+
+async function bootstrapDatabase(): Promise<void> {
+  await runMigrations(pool);
+  await backfillInventoryShipmentIds(db);
+  await seedAdminUser(db);
+  await ensureMissingInvoices(db);
+  await seedIfEmpty(db);
+}
+
+const BOOTSTRAP_ATTEMPTS = 4;
+
+/**
  * Applies the Postgres schema (idempotent DDL), then seeds the first admin /
  * demo data on a brand new database. Safe to call repeatedly.
+ *
+ * On serverless platforms a fresh instance can cold-start at the same time as
+ * several others; a transient lock/connection error is retried a few times
+ * before failing the request.
  */
 export function ensureDatabase(): Promise<void> {
   if (!ready) {
@@ -131,11 +161,25 @@ export function ensureDatabase(): Promise<void> {
       );
     }
     ready = (async () => {
-      await runMigrations(pool);
-      await backfillInventoryShipmentIds(db);
-      await seedAdminUser(db);
-      await ensureMissingInvoices(db);
-      await seedIfEmpty(db);
+      for (let attempt = 1; attempt <= BOOTSTRAP_ATTEMPTS; attempt += 1) {
+        try {
+          await bootstrapDatabase();
+          return;
+        } catch (error) {
+          if (
+            attempt === BOOTSTRAP_ATTEMPTS ||
+            !isTransientBootstrapError(error)
+          ) {
+            throw error;
+          }
+          const delayMs = attempt * 500;
+          console.warn(
+            `[db] bootstrap attempt ${attempt} failed transiently — retrying in ${delayMs}ms:`,
+            (error as { message?: unknown }).message,
+          );
+          await new Promise((resolve) => setTimeout(resolve, delayMs));
+        }
+      }
     })().catch((error) => {
       // Forget the failure so the next call can retry after the cause is fixed.
       ready = null;

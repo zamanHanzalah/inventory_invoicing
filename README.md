@@ -25,6 +25,8 @@ npm run dev        # http://localhost:8080 — UI + API in one process
 > - `SESSION_SECRET` — ≥16 random chars, so sessions survive cold starts.
 > - `APP_ORIGIN` — the production URL (e.g. `https://your-app.vercel.app`), comma-separated if there are several. When unset the CSRF guard falls back to the request's own host.
 >
+> A `500` from `/api/*` on Vercel means the serverless function could not bootstrap (almost always a missing/unreachable `DATABASE_URL`): open the deployment's **Runtime Logs** in Vercel and look for the `[api] serverless bootstrap failed:` line, which prints the underlying error and whether `DATABASE_URL`, `SESSION_SECRET` and `APP_ORIGIN` were visible to the function. Cold-start migrations are serialised with a Postgres advisory lock and retried on transient lock/connection errors, so several instances booting at once cannot deadlock.
+>
 > `./database.sqlite` (plus `-wal`/`-shm`) is the pre-migration SQLite backup, kept on disk but no longer read by the app.
 
 ### Scripts
