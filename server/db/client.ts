@@ -51,20 +51,18 @@ function readEnvValue(key: string): string | null {
   return null;
 }
 
+/**
+ * Resolves the connection string. Called lazily (never at module load) so a
+ * malformed value fails inside the request handler — where it becomes a
+ * readable JSON error — instead of crashing the serverless function while it
+ * is being imported (Vercel: FUNCTION_INVOCATION_FAILED).
+ */
 function resolveDatabaseUrl(): string | null {
   const raw = readEnvValue("DATABASE_URL") ?? readEnvValue("SUPABASE_DB_URL");
   if (!raw) return null;
   return normalizeDatabaseUrl(raw);
 }
 
-const resolvedUrl = resolveDatabaseUrl();
-
-/**
- * Builds the connection pool. Exported as a lazy getter so a missing
- * DATABASE_URL fails at query time (a clear 500 on API calls) instead of
- * crashing the whole dev server at module load — the UI still renders and the
- * Settings screen can explain what is misconfigured.
- */
 /**
  * Tuning for serverless (Vercel) vs local dev.
  *
@@ -89,6 +87,18 @@ function serverlessConnectionString(url: string): string {
   return url;
 }
 
+/**
+ * Pool + drizzle handle.
+ *
+ * This module is only imported lazily (see api/index.ts) — the serverless
+ * entrypoint does `await import("../server/db/client")` inside its handler's
+ * try/catch, and the dev plugin imports it after boot. So building the pool at
+ * module scope cannot crash the function during load: any failure happens
+ * while the handler is running, where it becomes a readable JSON error instead
+ * of Vercel's bare FUNCTION_INVOCATION_FAILED.
+ */
+const resolvedUrl = resolveDatabaseUrl();
+
 export const pool: Pool = new Pool(
   resolvedUrl
     ? {
@@ -109,7 +119,7 @@ export const pool: Pool = new Pool(
 
 if (!resolvedUrl) {
   console.error(
-    "[db] DATABASE_URL is not set. Add your Supabase Postgres connection string to .env.",
+    "[db] DATABASE_URL is not set. Add your Supabase Postgres connection string to .env (or the Vercel project's environment variables).",
   );
 }
 
@@ -153,10 +163,10 @@ const BOOTSTRAP_ATTEMPTS = 4;
  */
 export function ensureDatabase(): Promise<void> {
   if (!ready) {
-    if (!resolvedUrl) {
+    if (!resolveDatabaseUrl()) {
       return Promise.reject(
         new Error(
-          "DATABASE_URL is not set. Add your Supabase Postgres connection string to .env.",
+          "DATABASE_URL is not set. Add your Supabase Postgres connection string to the app's environment.",
         ),
       );
     }

@@ -59,9 +59,15 @@ export function normalizeDatabaseUrl(
   const password = userColon === -1 ? "" : parts.userinfo.slice(userColon + 1);
 
   if (!password) {
-    throw new Error(
-      "DATABASE_URL is missing the database password. Use: postgresql://postgres:<password>@db.<ref>.supabase.co:5432/postgres",
+    // Do not throw here: this runs at module load, and a throw would crash
+    // the whole serverless function (FUNCTION_INVOCATION_FAILED) before any
+    // request handler can turn it into a readable error. Return the URL
+    // unchanged so the connection attempt fails with Postgres's own
+    // authentication error, which the caller logs and reports.
+    console.error(
+      "[db] DATABASE_URL has no password. Use: postgresql://<user>:<password>@db.<ref>.supabase.co:5432/postgres",
     );
+    return raw;
   }
 
   // The pooler authenticates on `<username>.<project-ref>` (tenant id).

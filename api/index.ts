@@ -1,7 +1,5 @@
 import type { IncomingMessage, ServerResponse } from "node:http";
 import express from "express";
-import { createApiApp } from "../server/api/app";
-import { ensureDatabase } from "../server/db/client";
 
 /**
  * Vercel serverless entrypoint for the Express API.
@@ -21,6 +19,13 @@ import { ensureDatabase } from "../server/db/client";
  * original pathname/search is recovered, prefixed with `/api`, and handed to
  * Express mounted at `/api` so the routers see the same prefix-free paths as
  * in dev.
+ *
+ * Important: the heavy app modules (Express routers, the database client) are
+ * imported *lazily inside the handler's try/catch* rather than at the top of
+ * the file. A static import that throws while being evaluated would crash the
+ * function during module load — Vercel reports that only as a bare
+ * `FUNCTION_INVOCATION_FAILED` 500 with no JSON body — whereas importing
+ * inside the try/catch turns the same failure into a readable JSON error.
  */
 
 type ApiHandler = express.Express;
@@ -30,9 +35,18 @@ let ready: Promise<ApiHandler> | null = null;
 function getApp(): Promise<ApiHandler> {
   if (!ready) {
     ready = (async () => {
+      // Dynamic imports: evaluated inside this promise, so any failure here
+      // (a bad import, a bad env value, a DB bootstrap error) is caught by the
+      // handler below and reported as JSON instead of crashing the function.
+      const [{ ensureDatabase }, { createApiApp }] = await Promise.all([
+        import("../server/db/client"),
+        import("../server/api/app"),
+      ]);
+
       // Apply the idempotent schema/seed once per cold start, then cache the
       // app across warm invocations.
       await ensureDatabase();
+
       const apiApp = createApiApp();
       // Mount at /api so the routers' prefix-free paths (/auth/login,
       // /orders, ...) match the browser's /api/* URLs, exactly as the dev
@@ -123,6 +137,11 @@ function normalizeApiUrl(url: string): string {
   return `/api/${path}${search}`;
 }
 
+function describeError(error: unknown): string {
+  if (error instanceof Error) return error.message;
+  return String(error);
+}
+
 export default async function handler(
   req: IncomingMessage,
   res: ServerResponse,
@@ -137,10 +156,9 @@ export default async function handler(
 
     app(req as never, res as never);
   } catch (error) {
-    // Surface the cause in the function logs (Vercel Logs / Runtime Logs) and
-    // return a JSON error the UI can show — most 500s here are a missing or
-    // unreachable DATABASE_URL, or a cold-start DB bootstrap failure.
-    const detail = error instanceof Error ? error.message : String(error);
+    const detail = describeError(error);
+
+    // Surface the cause in the function logs (Vercel → Deployment → Logs).
     console.error("[api] serverless bootstrap failed:", error);
     console.error(
       "[api] bootstrap context:",
@@ -153,6 +171,7 @@ export default async function handler(
         vercelEnv: process.env.VERCEL_ENV ?? null,
       }),
     );
+
     if (!res.headersSent) {
       res.statusCode = 500;
       res.setHeader("Content-Type", "application/json");
@@ -161,8 +180,8 @@ export default async function handler(
           error: {
             code: "INTERNAL_ERROR",
             message:
-              "The server could not start its database connection. Check DATABASE_URL and APP_ORIGIN in Vercel.",
-            // Not leaked in production responses; useful in preview/dev.
+              "The server could not start its database connection. Check DATABASE_URL, SESSION_SECRET and APP_ORIGIN in Vercel.",
+            // Useful for debugging; shown on preview/dev, omitted in production.
             detail:
               process.env.VERCEL_ENV === "production" ? undefined : detail,
           },
