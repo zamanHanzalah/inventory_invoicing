@@ -27,7 +27,14 @@ import { auditLogsRouter } from "./routes/auditLogs";
  */
 function trustProxySetting(): boolean | number | string {
   const raw = process.env.TRUST_PROXY;
-  if (!raw) return false;
+  if (!raw) {
+    // On Vercel the function sits behind the platform proxy; trust exactly one
+    // hop so req.ip reflects the client (needed for per-IP login rate limiting)
+    // and req.secure honors x-forwarded-proto. Local dev trusts nothing.
+    if (process.env.VERCEL) return 1;
+    return false;
+  }
+
   if (raw === "true") return true;
   if (raw === "false") return false;
   const asNumber = Number(raw);

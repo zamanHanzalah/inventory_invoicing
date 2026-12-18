@@ -19,6 +19,12 @@ npm run dev        # http://localhost:8080 — UI + API in one process
 
 > The API is mounted by a Vite plugin (`server/api/plugin.ts`) and is only available through the dev server. `vite build` produces the static UI bundle, not a standalone server.
 >
+> **Deploying to Vercel:** `api/index.ts` is a serverless entrypoint that runs the same Express app for every `/api/*` request, and `vercel.json` routes `/api/:path*` to it before the SPA catch-all (so the static `index.html` never answers an API call with `405`). Set these environment variables in the Vercel project:
+>
+> - `DATABASE_URL` — the Supabase Postgres connection string (the shared pooler host is rewritten to the transaction pooler on port 6543 on Vercel; `SUPABASE_REGION` overrides the region).
+> - `SESSION_SECRET` — ≥16 random chars, so sessions survive cold starts.
+> - `APP_ORIGIN` — the production URL (e.g. `https://your-app.vercel.app`), comma-separated if there are several. When unset the CSRF guard falls back to the request's own host.
+>
 > `./database.sqlite` (plus `-wal`/`-shm`) is the pre-migration SQLite backup, kept on disk but no longer read by the app.
 
 ### Scripts

@@ -65,14 +65,40 @@ const resolvedUrl = resolveDatabaseUrl();
  * crashing the whole dev server at module load — the UI still renders and the
  * Settings screen can explain what is misconfigured.
  */
+/**
+ * Tuning for serverless (Vercel) vs local dev.
+ *
+ * Serverless functions are many short-lived processes, so a big pool per
+ * instance would exhaust the Supabase pooler. When running on Vercel we keep
+ * the pool tiny and use the Supavisor transaction-mode pooler (port 6543)
+ * when the URL targets the shared pooler host — session mode (5432) pins one
+ * backend per function instance.
+ */
+const isServerless = Boolean(process.env.VERCEL || process.env.AWS_LAMBDA_FUNCTION_NAME);
+
+function serverlessConnectionString(url: string): string {
+  if (!isServerless) return url;
+  // Only touch Supabase's shared pooler host; leave explicit URLs alone.
+  if (/pooler\.supabase\.com(:\d+)?/i.test(url) && !/\bpool_mode=/.test(url)) {
+    const withPort =
+      /pooler\.supabase\.com:\d+/i.test(url)
+        ? url.replace(/pooler\.supabase\.com:\d+/i, "pooler.supabase.com:6543")
+        : url.replace(/pooler\.supabase\.com/i, "pooler.supabase.com:6543");
+    return withPort;
+  }
+  return url;
+}
+
 export const pool: Pool = new Pool(
   resolvedUrl
     ? {
-        connectionString: resolvedUrl,
+        connectionString: serverlessConnectionString(resolvedUrl),
         ssl: /\bsslmode=disable\b/.test(resolvedUrl)
           ? false
           : { rejectUnauthorized: false },
-        max: 10,
+        max: isServerless ? 1 : 10,
+        idleTimeoutMillis: isServerless ? 10_000 : 30_000,
+        connectionTimeoutMillis: 10_000,
       }
     : {
         // Never connected: any query fails with a helpful message.
