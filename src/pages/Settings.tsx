@@ -53,11 +53,11 @@ export default function Settings() {
             </span>
             <div>
               <p className="font-semibold text-[hsl(26_72%_24%)]">
-                Default admin password is still active
+                Your account still uses a one-time password
               </p>
               <p className="mt-0.5 text-[14px] leading-relaxed text-[hsl(26_72%_30%)]">
-                Replace the seeded <span className="font-mono">admin</span>{" "}
-                password with one only you know.
+                Choose a password only you know — the workspace stays locked
+                until you do.
               </p>
             </div>
           </div>

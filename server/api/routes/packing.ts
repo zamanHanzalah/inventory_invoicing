@@ -22,8 +22,8 @@ import {
   parseBody,
   parseId,
 } from "../errors";
-import { buildOrderDetail } from "../orderData";
-import { maskImei, maskImeis, maskName } from "../mask";
+import { buildOrderDetail, isManagerRole } from "../orderData";
+import { maskName } from "../mask";
 import { logAudit, logPermissionDenied } from "../audit";
 import { currentUser, requireAuth } from "../middleware/auth";
 import {
@@ -41,18 +41,20 @@ export const packingRouter = Router();
 
 packingRouter.use("/packing", requireAuth);
 
-function isManagerRole(role: string): boolean {
-  return role === "admin" || role === "manager";
-}
-
+/**
+ * Packing detail is the order detail with the caller's role scope applied by
+ * the shared builder — this route never unmask data itself.
+ */
 async function buildPackingDetail(orderId: number, isManager: boolean) {
-  const detail = await buildOrderDetail(orderId);
+  const detail = await buildOrderDetail(orderId, {
+    access: isManager ? "manager" : "employee",
+  });
   if (!detail) return null;
 
-  const base = {
+  return {
     id: detail.id,
     orderNumber: detail.orderNumber,
-    customerName: isManager ? detail.customerName : maskName(detail.customerName),
+    customerName: detail.customerName,
     createdAt: detail.createdAt,
     status: detail.status,
     scannedUnits: detail.scannedUnits,
@@ -63,31 +65,19 @@ async function buildPackingDetail(orderId: number, isManager: boolean) {
       modelName: group.modelName,
       scannedCount: group.scannedCount,
       lineId: group.lineId,
-      unitPrice: isManager ? group.unitPrice : null,
-      lineTotal: isManager ? group.lineTotal : null,
-      imeis: isManager ? group.imeis : maskImeis(group.imeis),
+      unitPrice: group.unitPrice,
+      lineTotal: group.lineTotal,
+      imeis: group.imeis,
     })),
     units: detail.units.map((unit) => ({
       id: unit.id,
-      imei: isManager ? unit.imei : maskImei(unit.imei),
+      imei: unit.imei,
       status: unit.status,
       soldAt: unit.soldAt,
       phoneModelId: unit.phoneModelId,
       modelName: unit.modelName,
-      unitPrice: isManager ? unit.unitPrice : null,
+      unitPrice: unit.unitPrice,
     })),
-  };
-
-  if (!isManager) {
-    return {
-      ...base,
-      grandTotal: null as number | null,
-      invoiceNumber: null as string | null,
-    };
-  }
-
-  return {
-    ...base,
     customerContactPerson: detail.customerContactPerson,
     customerPhone: detail.customerPhone,
     customerEmail: detail.customerEmail,

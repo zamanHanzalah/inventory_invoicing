@@ -45,7 +45,7 @@ const CURRENT_TABLES = [
 const CURRENT_COLUMNS: Record<string, string[]> = {
   suppliers: ["id", "name", "contact_person", "phone", "email", "address", "notes", "created_at", "updated_at"],
   customers: ["id", "name", "contact_person", "phone", "email", "address", "notes", "created_at", "updated_at"],
-  users: ["id", "username", "password_hash", "role", "is_active", "created_at", "updated_at"],
+  users: ["id", "username", "password_hash", "role", "is_active", "must_change_password", "created_at", "updated_at"],
   shipments: ["id", "shipment_date", "supplier_id", "notes", "status"],
   phone_models: ["id", "model_name", "created_at"],
   shipment_phone_models: ["id", "shipment_id", "phone_model_id", "cost", "created_at"],
@@ -63,6 +63,34 @@ function tableColumns(connection: Database.Database, table: string): string[] {
     name: string;
   }>;
   return rows.map((row) => row.name);
+}
+
+/**
+ * Columns added after the first release that can be applied with a plain
+ * `ALTER TABLE ADD COLUMN` on an existing database (no table rebuild needed).
+ * They must be added before `needsCleanup` runs, otherwise the column check
+ * would report the table as drifted and rebuild it from a template that no
+ * longer matches.
+ */
+const ADDED_COLUMNS: Array<{ table: string; column: string; ddl: string }> = [
+  {
+    table: "users",
+    column: "must_change_password",
+    ddl: "ALTER TABLE users ADD COLUMN must_change_password integer DEFAULT 0 NOT NULL",
+  },
+];
+
+function ensureAddedColumns(connection: Database.Database): void {
+  for (const added of ADDED_COLUMNS) {
+    const columns = tableColumns(connection, added.table);
+    if (columns.length === 0) continue; // table not created yet
+    if (columns.includes(added.column)) continue;
+    try {
+      connection.exec(added.ddl);
+    } catch (error) {
+      console.warn(`[db] could not add ${added.table}.${added.column}:`, error);
+    }
+  }
 }
 
 function needsCleanup(connection: Database.Database): boolean {
@@ -119,6 +147,7 @@ function rebuildTable(
 /** Rebuild the tables that drifted; drops the obsolete columns. Runs once. */
 function cleanLegacySchema(): boolean {
   const connection = sqlite;
+  ensureAddedColumns(connection);
   const hasAnyTable =
     (connection.prepare(
       "SELECT 1 AS present FROM sqlite_master WHERE type = 'table' AND name = ?",

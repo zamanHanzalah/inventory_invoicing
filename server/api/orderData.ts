@@ -9,6 +9,7 @@ import {
   phoneModels,
 } from "../db/schema";
 import { AppError } from "./errors";
+import { maskImei, maskName } from "./mask";
 
 export function round2(value: number): number {
   return Math.round((value + Number.EPSILON) * 100) / 100;
@@ -17,10 +18,35 @@ export function round2(value: number): number {
 export type OrderDetail = NonNullable<Awaited<ReturnType<typeof buildOrderDetail>>>;
 export type InvoicePayload = NonNullable<Awaited<ReturnType<typeof buildInvoicePayload>>>;
 
+/** Which view of an order is being built. */
+export type OrderDetailAccess = "manager" | "employee";
+
+export type OrderDetailScope = {
+  /**
+   * `manager` returns the full record (full IMEIs, prices, customer contact,
+   * totals). `employee` returns the masked view: trailing-6 IMEIs, no prices,
+   * no totals and a masked customer name. Masking lives here — in the shared
+   * builder — so no route can hand an employee an unmasked order by accident.
+   */
+  access: OrderDetailAccess;
+};
+
+export function isManagerRole(role: string): boolean {
+  return role === "admin" || role === "manager";
+}
+
+/** Derives the builder scope from a role string (defensive default: masked). */
+export function scopeForRole(role: string): OrderDetailScope {
+  return { access: isManagerRole(role) ? "manager" : "employee" };
+}
+
 /**
  * Order + customer record + the scanned IMEIs grouped per phone type.
+ *
+ * The returned shape is limited to what a manager may see; the employee view
+ * does not carry prices, totals, customer contact details or full IMEIs.
  */
-export async function buildOrderDetail(orderId: number) {
+export async function buildOrderDetail(orderId: number, scope: OrderDetailScope) {
   const order = (
     await db
       .select({
@@ -103,6 +129,50 @@ export async function buildOrderDetail(orderId: number) {
   );
   const missingPrices = scannedGroups.filter((group) => group.unitPrice === null).length;
 
+  if (scope.access === "employee") {
+    // Employee view: no prices, no totals, no customer contact details and only
+    // the trailing six IMEI digits. Built from the same query, masked here.
+    return {
+      id: order.id,
+      orderNumber: order.orderNumber,
+      customerId: null,
+      createdAt: order.createdAt,
+      packedAt: order.packedAt,
+      status: order.status,
+      customerName: maskName(order.customerName),
+      customerContactPerson: null,
+      customerPhone: null,
+      customerEmail: null,
+      invoiceNumber: null,
+      lines: [],
+      scannedGroups: scannedGroups.map((group) => ({
+        phoneModelId: group.phoneModelId,
+        modelName: group.modelName,
+        scannedCount: group.scannedCount,
+        lineId: group.lineId,
+        unitPrice: null,
+        lineTotal: null,
+        imeis: group.imeis.map(maskImei),
+      })),
+      units: units.map((unit) => ({
+        id: unit.id,
+        imei: maskImei(unit.imei),
+        status: unit.status,
+        soldAt: unit.soldAt,
+        phoneModelId: unit.phoneModelId,
+        modelName: unit.modelName,
+        unitPrice: null,
+      })),
+      totalUnits: 0,
+      scannedUnits: totalUnits,
+      phoneCount: scannedGroups.length,
+      pricedCount: 0,
+      missingPrices: 0,
+      isReadyToPack: totalUnits > 0 && missingPrices === 0,
+      grandTotal: null,
+    };
+  }
+
   return {
     ...order,
     invoiceNumber: order.invoiceNumber ?? null,
@@ -123,10 +193,11 @@ export async function buildOrderDetail(orderId: number) {
 }
 
 /**
- * Invoice = page 1 summary lines + page 2+ IMEI manifest groups.
+ * Invoice = page 1 summary lines + page 2+ IMEI manifest groups. Invoices are a
+ * manager-only document, so this always builds the full (unmasked) view.
  */
 export async function buildInvoicePayload(orderId: number) {
-  const detail = await buildOrderDetail(orderId);
+  const detail = await buildOrderDetail(orderId, { access: "manager" });
   if (!detail) return null;
 
   const invoice = (await db.select().from(invoices).where(eq(invoices.orderId, orderId)))[0];

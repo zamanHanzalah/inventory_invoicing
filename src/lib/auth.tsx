@@ -133,8 +133,17 @@ export function RequireAuth({ children }: { children: ReactNode }) {
     return <Navigate to={target} replace />;
   }
 
+  // An account that still holds a one-time password (seeded admin, or an
+  // admin/manager reset) cannot use the rest of the app until it rotates it —
+  // the server refuses every other endpoint anyway.
+  if (user.usesDefaultPassword && location.pathname !== PASSWORD_ROUTE) {
+    return <Navigate to={PASSWORD_ROUTE} replace />;
+  }
+
   return <>{children}</>;
 }
+
+export const PASSWORD_ROUTE = "/account/password";
 
 export function ForbiddenPanel() {
   return (

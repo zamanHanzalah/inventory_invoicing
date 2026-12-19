@@ -505,8 +505,8 @@ export function AppShell() {
           <div className="no-print border-b border-[hsl(36_80%_70%)] bg-[hsl(36_90%_90%)]">
             <div className="mx-auto flex max-w-7xl flex-col gap-2 px-4 py-3 sm:flex-row sm:items-center sm:justify-between md:px-6">
               <p className="text-[15px] font-medium text-[hsl(26_72%_24%)]">
-                You are still using the default admin password. Change it now to
-                keep this workspace secure.
+                Your account still uses a one-time password. Choose a new one to
+                unlock the workspace.
               </p>
               <button
                 type="button"

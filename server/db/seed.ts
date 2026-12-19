@@ -39,7 +39,8 @@ function imeiSeries(prefix: string, start: number, count: number): string[] {
  *
  * A fresh install never ships a known default password: instead a random
  * one-time password is generated, printed once to the server console, and
- * stored bcrypt-hashed.
+ * stored bcrypt-hashed. The account is flagged `must_change_password`, so the
+ * printed password cannot be used for anything except setting a new one.
  */
 export async function seedAdminUser(db: Db): Promise<void> {
   const existing = await db.select({ count: sql<number>`count(*)` }).from(users);
@@ -52,6 +53,7 @@ export async function seedAdminUser(db: Db): Promise<void> {
     passwordHash: hashPassword(generatedPassword),
     role: "admin",
     isActive: true,
+    mustChangePassword: true,
     createdAt: nowIso,
     updatedAt: nowIso,
   });
@@ -59,7 +61,7 @@ export async function seedAdminUser(db: Db): Promise<void> {
   console.log(
     "[db] created initial admin account — username: admin, password: " +
       generatedPassword +
-      " (shown once; change it after signing in).",
+      " (one-time: you must choose a new password on first sign-in).",
   );
 }
 

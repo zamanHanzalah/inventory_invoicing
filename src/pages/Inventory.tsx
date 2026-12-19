@@ -252,7 +252,7 @@ export default function Inventory() {
                         <StatusChip status={item.status} />
                       </td>
                       <td className="whitespace-nowrap font-mono text-[13px] text-muted-foreground tabular-nums">
-                        {formatDateOnly(item.receivedAt.slice(0, 10))}
+                        {formatDateOnly(item.receivedDate)}
                       </td>
                       {canManage ? (
                         <td className="whitespace-nowrap">

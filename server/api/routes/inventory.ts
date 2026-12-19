@@ -21,6 +21,7 @@ import {
   textMatch,
 } from "../query";
 import { currentUser } from "../middleware/auth";
+import { maskImei } from "../mask";
 
 export const inventoryRouter = Router();
 
@@ -40,6 +41,9 @@ inventoryRouter.get("/inventory", requireAuth, async (req, res) => {
     modelId ? eq(inventoryItems.phoneModelId, modelId) : undefined,
     shipmentId ? eq(inventoryItems.shipmentId, shipmentId) : undefined,
     dateRangeFilter(inventoryItems.receivedAt, list),
+    // Employees can only search the stock they received on active shipments —
+    // never the sold-device register of a completed shipment.
+    isManager ? undefined : eq(shipments.status, "active"),
   ]);
 
   const sortColumns: Record<string, SQL | AnyColumn> = {
@@ -55,6 +59,7 @@ inventoryRouter.get("/inventory", requireAuth, async (req, res) => {
     .select({ count: sql<number>`count(*)` })
     .from(inventoryItems)
     .innerJoin(phoneModels, eq(phoneModels.id, inventoryItems.phoneModelId))
+    .leftJoin(shipments, eq(shipments.id, inventoryItems.shipmentId))
     .where(filters);
   const totalRow = totalRows[0];
 
@@ -87,12 +92,18 @@ inventoryRouter.get("/inventory", requireAuth, async (req, res) => {
     .offset(offsetOf(list));
 
   const items = rows.map((row) => {
-    if (isManager) return { ...row, unitPrice: null };
+    if (isManager) return { ...row, receivedDate: row.receivedAt.slice(0, 10) };
 
+    // Employees get a masked stock view: only the trailing 6 IMEI digits, no
+    // supplier, no order/customer linkage and only day-level receipt dates.
     return {
       ...row,
+      imei: maskImei(row.imei),
+      receivedAt: null,
+      receivedDate: row.receivedAt.slice(0, 10),
       supplierName: null,
       shipmentDate: null,
+      shipmentId: null,
       orderId: null,
       orderNumber: null,
       unitPrice: null,
@@ -104,7 +115,9 @@ inventoryRouter.get("/inventory", requireAuth, async (req, res) => {
       inStock: sql<number>`coalesce(sum(case when status = 'in_stock' then 1 else 0 end), 0)`,
       sold: sql<number>`coalesce(sum(case when status = 'sold' then 1 else 0 end), 0)`,
     })
-    .from(inventoryItems);
+    .from(inventoryItems)
+    .leftJoin(shipments, eq(shipments.id, inventoryItems.shipmentId))
+    .where(isManager ? undefined : eq(shipments.status, "active"));
   const counts = countsRows[0];
 
   const shipmentOptions = await db

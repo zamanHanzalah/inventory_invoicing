@@ -277,7 +277,9 @@ export type InventoryRow = {
   id: number;
   imei: string;
   status: InventoryStatus;
-  receivedAt: string;
+  /** Null for employees — they only get day-level `receivedDate`. */
+  receivedAt: string | null;
+  receivedDate: string;
   soldAt: string | null;
   orderId: number | null;
   phoneModelId: number;

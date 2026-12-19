@@ -24,6 +24,12 @@ type DatabaseTableMeta = {
   clearable: boolean;
   lockedReason?: string;
   clearRule?: string;
+  /**
+   * Columns the read-only viewer may return. Redaction is an explicit
+   * allowlist per table — never a `SELECT *` with a single hard-coded column
+   * special-case — so schema growth cannot silently expose secret material.
+   */
+  viewableColumns: string[];
 };
 
 const DATABASE_TABLES: DatabaseTableMeta[] = [
@@ -33,6 +39,17 @@ const DATABASE_TABLES: DatabaseTableMeta[] = [
     clearable: true,
     clearRule:
       "Deletes every customer (their orders are removed first if needed, so FK stays valid). Hard delete — testing only.",
+    viewableColumns: [
+      "id",
+      "name",
+      "contact_person",
+      "phone",
+      "email",
+      "address",
+      "notes",
+      "created_at",
+      "updated_at",
+    ],
   },
   {
     name: "suppliers",
@@ -40,18 +57,32 @@ const DATABASE_TABLES: DatabaseTableMeta[] = [
     clearable: true,
     clearRule:
       "Deletes every supplier (their shipments are removed first if needed). Hard delete — testing only.",
+    viewableColumns: [
+      "id",
+      "name",
+      "contact_person",
+      "phone",
+      "email",
+      "address",
+      "notes",
+      "created_at",
+      "updated_at",
+    ],
   },
   {
     name: "users",
     label: "Users",
     clearable: false,
     lockedReason: "User accounts are protected and can never be cleared.",
+    // Credential material is never returned: no password_hash column at all.
+    viewableColumns: ["id", "username", "role", "is_active", "created_at", "updated_at"],
   },
   {
     name: "shipment_phone_models",
     label: "Shipment phone types",
     clearable: false,
     lockedReason: "Shipment phone-type links are managed through Shipments.",
+    viewableColumns: ["id", "shipment_id", "phone_model_id", "cost", "created_at"],
   },
   {
     name: "shipments",
@@ -59,6 +90,7 @@ const DATABASE_TABLES: DatabaseTableMeta[] = [
     clearable: true,
     clearRule:
       "Deletes every shipment and its phone-type links. Hard delete — testing only.",
+    viewableColumns: ["id", "shipment_date", "supplier_id", "notes", "status"],
   },
   {
     name: "phone_models",
@@ -66,6 +98,7 @@ const DATABASE_TABLES: DatabaseTableMeta[] = [
     clearable: true,
     clearRule:
       "Deletes every phone type (its shipment links cascade; inventory/order references are cleared first). Hard delete — testing only.",
+    viewableColumns: ["id", "model_name", "created_at"],
   },
   {
     name: "inventory_items",
@@ -73,6 +106,17 @@ const DATABASE_TABLES: DatabaseTableMeta[] = [
     clearable: true,
     clearRule:
       "Deletes every inventory item (in-stock and sold). Hard delete — testing only.",
+    viewableColumns: [
+      "id",
+      "phone_model_id",
+      "imei",
+      "status",
+      "received_at",
+      "sold_at",
+      "cost",
+      "shipment_id",
+      "order_id",
+    ],
   },
   {
     name: "orders",
@@ -80,12 +124,14 @@ const DATABASE_TABLES: DatabaseTableMeta[] = [
     clearable: true,
     clearRule:
       "Deletes every order — including invoiced ones — along with their order items and invoices. Hard delete — testing only.",
+    viewableColumns: ["id", "order_number", "customer_id", "created_at", "packed_at", "status"],
   },
   {
     name: "order_items",
     label: "Order items",
     clearable: false,
     lockedReason: "Requested order items are managed through Orders or cleared with orders.",
+    viewableColumns: ["id", "order_id", "phone_model_id", "quantity", "unit_price"],
   },
   {
     name: "invoices",
@@ -93,12 +139,22 @@ const DATABASE_TABLES: DatabaseTableMeta[] = [
     clearable: true,
     clearRule:
       "Deletes every invoice and flips its order back to packed. Hard delete — testing only.",
+    viewableColumns: [
+      "id",
+      "order_id",
+      "invoice_number",
+      "total_units",
+      "grand_total",
+      "created_at",
+      "created_by",
+    ],
   },
   {
     name: "audit_logs",
     label: "Audit logs",
     clearable: false,
     lockedReason: "Audit logs are append-only and can never be cleared.",
+    viewableColumns: ["id", "user_id", "action", "entity_type", "entity_id", "created_at"],
   },
 ];
 
@@ -138,6 +194,28 @@ const INVOICE_TRIGGER_CREATE_SQL = [
   "CREATE TRIGGER invoices_no_delete BEFORE DELETE ON invoices BEGIN SELECT RAISE(ABORT, 'invoices are immutable'); END",
 ];
 
+/**
+ * Dropping the immutability triggers and hard-deleting invoice records is a
+ * destructive capability that deliberately defeats the append-only guarantee
+ * the schema enforces. It is therefore opt-in: unless an operator explicitly
+ * enables it in the environment, any clear that would destroy an invoice is
+ * refused.
+ */
+function destructiveInvoiceClearEnabled(): boolean {
+  const raw = (process.env.ALLOW_DESTRUCTIVE_CLEAR ?? "").trim().toLowerCase();
+  return raw === "true" || raw === "1" || raw === "yes";
+}
+
+class DestructiveClearDisabledError extends AppError {
+  constructor() {
+    super(
+      403,
+      "DESTRUCTIVE_CLEAR_DISABLED",
+      "Deleting invoices is disabled. Set ALLOW_DESTRUCTIVE_CLEAR=true in the server environment to allow this test-only operation.",
+    );
+  }
+}
+
 const clearSchema = z.object({
   target: z.enum(["table", "preset"]),
   table: z.string().trim().optional(),
@@ -174,6 +252,10 @@ function runInTransaction<T>(fn: (client: Database) => T): T {
 }
 
 function withoutInvoiceTriggers<T>(client: Database, fn: () => T): T {
+  if (!destructiveInvoiceClearEnabled()) {
+    // Fail closed and *before* touching the triggers.
+    throw new DestructiveClearDisabledError();
+  }
   for (const sqlText of INVOICE_TRIGGER_DROP_SQL) client.exec(sqlText);
   try {
     return fn();
@@ -208,6 +290,7 @@ type ClearOperationResult = {
   cleared: Record<string, number>;
   skipped: Record<string, number>;
   releasedImeis: number;
+  invoiceArchive?: Array<Record<string, unknown>>;
 };
 
 function emptyOperationResult(): ClearOperationResult {
@@ -226,8 +309,36 @@ function mergeOperations(results: ClearOperationResult[]): ClearOperationResult 
     addKeyCounts(merged.cleared, result.cleared);
     addKeyCounts(merged.skipped, result.skipped);
     merged.releasedImeis += result.releasedImeis;
+    if (result.invoiceArchive && result.invoiceArchive.length > 0) {
+      merged.invoiceArchive = [...(merged.invoiceArchive ?? []), ...result.invoiceArchive];
+    }
   }
   return merged;
+}
+
+/**
+ * Snapshot of the invoice records that a destructive clear is about to remove.
+ * The snapshot is written to the append-only audit log by the caller, so the
+ * financial record survives as an immutable audit entry even though the row is
+ * gone.
+ */
+function snapshotInvoices(client: Database): Array<Record<string, unknown>> {
+  return client
+    .prepare(
+      `SELECT i.id AS id, i.order_id AS order_id, i.invoice_number AS invoice_number,
+              i.total_units AS total_units, i.grand_total AS grand_total,
+              i.created_at AS created_at, i.created_by AS created_by,
+              o.order_number AS order_number, o.customer_id AS customer_id,
+              o.status AS order_status,
+              (SELECT json_group_array(json_object('phoneModelId', oi.phone_model_id,
+                                                   'quantity', oi.quantity,
+                                                   'unitPrice', oi.unit_price))
+                 FROM order_items oi WHERE oi.order_id = i.order_id) AS lines
+       FROM invoices i
+       LEFT JOIN orders o ON o.id = i.order_id
+       ORDER BY i.id`,
+    )
+    .all() as Array<Record<string, unknown>>;
 }
 
 function scalarCount(client: Database, sqlText: string, params: unknown[] = []): number {
@@ -399,18 +510,25 @@ function deleteAllRows(client: Database, table: string): number {
 
 function hardClearOrders(client: Database): ClearOperationResult {
   return withoutInvoiceTriggers(client, () => {
+    const invoiceArchive = snapshotInvoices(client);
     const invoices = deleteAllRows(client, "invoices");
     const orderItems = deleteAllRows(client, "order_items");
     const releasedImeis = runQuery(
       "UPDATE inventory_items SET status = 'in_stock', sold_at = NULL, order_id = NULL WHERE order_id IS NOT NULL",
     ).changes;
     const orders = deleteAllRows(client, "orders");
-    return { cleared: { orders, order_items: orderItems, invoices }, skipped: {}, releasedImeis };
+    return {
+      cleared: { orders, order_items: orderItems, invoices },
+      skipped: {},
+      releasedImeis,
+      ...(invoiceArchive.length > 0 ? { invoiceArchive } : {}),
+    };
   });
 }
 
 function hardClearInvoices(client: Database): ClearOperationResult {
   return withoutInvoiceTriggers(client, () => {
+    const invoiceArchive = snapshotInvoices(client);
     const affected = scalarCount(
       client,
       "SELECT COUNT(*) AS count FROM orders WHERE status = 'invoiced'",
@@ -421,6 +539,7 @@ function hardClearInvoices(client: Database): ClearOperationResult {
       cleared: { invoices, orders_uninvoiced: affected },
       skipped: {},
       releasedImeis: 0,
+      ...(invoiceArchive.length > 0 ? { invoiceArchive } : {}),
     };
   });
 }
@@ -473,6 +592,7 @@ function hardClearSuppliers(client: Database): ClearOperationResult {
 
 function wipeAllTestingData(client: Database): ClearOperationResult {
   return withoutInvoiceTriggers(client, () => {
+    const invoiceArchive = snapshotInvoices(client);
     const cleared: Record<string, number> = {};
     cleared.invoices = deleteAllRows(client, "invoices");
     cleared.order_items = deleteAllRows(client, "order_items");
@@ -483,7 +603,12 @@ function wipeAllTestingData(client: Database): ClearOperationResult {
     cleared.phone_models = deleteAllRows(client, "phone_models");
     cleared.customers = deleteAllRows(client, "customers");
     cleared.suppliers = deleteAllRows(client, "suppliers");
-    return { cleared, skipped: {}, releasedImeis: 0 };
+    return {
+      cleared,
+      skipped: {},
+      releasedImeis: 0,
+      ...(invoiceArchive.length > 0 ? { invoiceArchive } : {}),
+    };
   });
 }
 
@@ -539,12 +664,18 @@ databaseRouter.get("/admin/database/tables/:table", async (req, res) => {
   const colRows = queryRows<{ name: string; type: string }>(
     `PRAGMA table_info(${quotedTable})`,
   );
-  const columns = colRows.map((column) => ({
-    name: column.name,
-    type: column.type || "",
-  }));
+  if (colRows.length === 0) {
+    throw notFound("Database table not found.", "TABLE_NOT_FOUND");
+  }
+
+  // Only explicitly allowlisted columns are ever projected — the viewer can
+  // never return credential material or any column that is not vetted here.
+  const allowed = new Set(meta.viewableColumns);
+  const columns = colRows
+    .filter((column) => allowed.has(column.name))
+    .map((column) => ({ name: column.name, type: column.type || "" }));
   const columnNames = columns.map((column) => column.name);
-  if (columns.length === 0) {
+  if (columnNames.length === 0) {
     throw notFound("Database table not found.", "TABLE_NOT_FOUND");
   }
 
@@ -559,13 +690,14 @@ databaseRouter.get("/admin/database/tables/:table", async (req, res) => {
   const sortDir = requestedDir === "asc" ? "asc" : "desc";
 
   const total = countOf(sqlite, meta.name);
+  const selectList = columnNames.map((column) => quoteIdent(column)).join(", ");
   const orderParts = [`${quoteIdent(sortBy)} ${sortDir}`];
   if (sortBy !== "id" && columnNames.includes("id")) {
     orderParts.push(`${quoteIdent("id")} ${sortDir}`);
   }
 
   const rows = queryRows(
-    `SELECT * FROM ${quotedTable}
+    `SELECT ${selectList} FROM ${quotedTable}
      ORDER BY ${orderParts.join(", ")}
      LIMIT ? OFFSET ?`,
     [list.pageSize, (list.page - 1) * list.pageSize],
@@ -574,11 +706,7 @@ databaseRouter.get("/admin/database/tables/:table", async (req, res) => {
   const items = rows.map((row) => {
     const output: Record<string, unknown> = {};
     for (const column of columnNames) {
-      if (meta.name === "users" && column === "password_hash") {
-        output[column] = "[redacted]";
-      } else {
-        output[column] = row[column] ?? null;
-      }
+      output[column] = row[column] ?? null;
     }
     return output;
   });
@@ -640,6 +768,29 @@ databaseRouter.post("/admin/database/clear", async (req, res) => {
     }
   }
 
+  // Fail closed *before* any cooldown bookkeeping: a clear that would drop the
+  // invoice immutability triggers is refused unless explicitly enabled.
+  if (
+    !destructiveInvoiceClearEnabled() &&
+    (input.target === "preset"
+      ? input.preset === "wipe_all"
+      : input.table === "invoices" ||
+        input.table === "orders" ||
+        input.table === "customers")
+  ) {
+    logPermissionDenied(req, {
+      entityType: "database",
+      entityId: input.target === "table" ? (input.table ?? null) : null,
+      details: {
+        reason: "destructive_clear_disabled",
+        target: input.target,
+        table: input.table,
+        preset: input.preset,
+      },
+    });
+    throw new DestructiveClearDisabledError();
+  }
+
   const nowMs = Date.now();
   if (nowMs - lastClearAt < CLEAR_COOLDOWN_MS) {
     throw new AppError(
@@ -687,6 +838,13 @@ databaseRouter.post("/admin/database/clear", async (req, res) => {
       skipped: result.skipped,
       releasedImeis: result.releasedImeis,
     };
+  }
+
+  // Invoices are immutable records: when a destructive clear did delete them,
+  // keep an append-only snapshot of what was destroyed in the audit log.
+  if (result.invoiceArchive && result.invoiceArchive.length > 0) {
+    details.invoicesDestroyed = result.invoiceArchive.length;
+    details.invoiceArchive = result.invoiceArchive;
   }
 
   void logAudit({

@@ -45,10 +45,53 @@ export async function resolveSessionUser(req: Request): Promise<AuthedUser | nul
     id: user.id,
     username: user.username,
     role: user.role as AuthedUser["role"],
+    mustChangePassword: Boolean(user.mustChangePassword),
   };
 }
 
+/**
+ * An account that still holds a password someone else set (the seeded one-time
+ * admin password, or an admin/manager reset) may only call the auth endpoints
+ * needed to rotate it. Everything else is refused until it changes.
+ */
+function passwordRotationRequired(user: AuthedUser): boolean {
+  return user.mustChangePassword;
+}
+
+/**
+ * Auth guard for every non-auth route. A session that owes a password change
+ * gets 403 PASSWORD_CHANGE_REQUIRED and can only reach /auth/*.
+ */
 export async function requireAuth(
+  req: Request,
+  _res: Response,
+  next: NextFunction,
+): Promise<void> {
+  const user = await resolveSessionUser(req);
+  if (!user) {
+    next(new AppError(401, "UNAUTHENTICATED", "Please sign in to continue."));
+    return;
+  }
+  if (passwordRotationRequired(user)) {
+    next(
+      new AppError(
+        403,
+        "PASSWORD_CHANGE_REQUIRED",
+        "Choose a new password before continuing.",
+      ),
+    );
+    return;
+  }
+  (req as AuthedRequest).user = user;
+  next();
+}
+
+/**
+ * Minimal guard for the auth routes: a signed-in user is attached to the
+ * request even when a password change is still pending, so /auth/me and
+ * /auth/change-password work.
+ */
+export async function requireSession(
   req: Request,
   _res: Response,
   next: NextFunction,

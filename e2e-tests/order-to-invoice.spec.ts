@@ -43,6 +43,39 @@ async function createEmployee(page: Page, username: string, password: string) {
   ).toBeVisible();
 }
 
+/**
+ * Sign in as a brand-new account and complete the forced password rotation:
+ * a password someone else set (an admin-created account, the seeded admin
+ * password, or an admin reset) must be replaced before the app unlocks.
+ */
+async function signInAndRotatePassword(
+  page: Page,
+  username: string,
+  currentPassword: string,
+  newPassword: string,
+) {
+  await page.goto("/login");
+  await expect(page.getByRole("heading", { name: "Sign in" })).toBeVisible();
+  await page.getByLabel("Username").fill(username);
+  await page.getByLabel("Password").fill(currentPassword);
+  await page.getByRole("button", { name: "Sign in" }).click();
+
+  // The app is locked to the change-password screen until the one-time
+  // password is replaced.
+  await expect(page).toHaveURL(/\/account\/password$/);
+  await expect(
+    page.getByText("You must choose a new password to continue"),
+  ).toBeVisible();
+
+  await page.getByLabel("Current password").fill(currentPassword);
+  await page.getByLabel("New password", { exact: true }).fill(newPassword);
+  await page.getByLabel("Confirm new password").fill(newPassword);
+  await page.getByRole("button", { name: "Update password" }).click();
+  await expect(
+    page.getByRole("link", { name: "Dashboard", exact: true }),
+  ).toBeVisible();
+}
+
 const tenths = (stamp: string) => stamp.slice(-10);
 
 /**
@@ -139,7 +172,9 @@ test("manager creates a customer-only order, employee scans IMEIs, manager price
   await logout(page);
 
   // ── Phase 3: employee scans all the IMEIs into the order ─────────────────
-  await signIn(page, username, password);
+  // A freshly created account must replace the password the admin set first.
+  const rotatedPassword = `${password}Rotated`;
+  await signInAndRotatePassword(page, username, password, rotatedPassword);
   await expect(
     page.getByRole("heading", { name: "My warehouse workspace" }),
   ).toBeVisible();
@@ -272,12 +307,13 @@ test("employee role is limited to allowed screens and API routes", async ({
   const suffix = stamp.slice(-6);
   const username = `e2e.emp.${suffix}`;
   const password = `EmpPass!${suffix}`;
+  const rotatedPassword = `${password}Rotated`;
 
   await signIn(page, E2E_ADMIN.username, E2E_ADMIN.password);
   await createEmployee(page, username, password);
 
   await logout(page);
-  await signIn(page, username, password);
+  await signInAndRotatePassword(page, username, password, rotatedPassword);
   await expect(
     page.getByRole("heading", { name: "My warehouse workspace" }),
   ).toBeVisible();
@@ -415,7 +451,8 @@ test("employee IMEI intake, shipment completion, re-activation and grouped audit
   await logout(page);
 
   // ── Employee: active shipment is visible and intake works ────────────────
-  await signIn(page, username, password);
+  const rotatedPassword = `${password}Rotated`;
+  await signInAndRotatePassword(page, username, password, rotatedPassword);
   await page.getByRole("link", { name: "Active Shipments", exact: true }).click();
   await expect(page.getByRole("heading", { name: "Active Shipments" })).toBeVisible();
   const shipmentLink = page.getByRole("link", {
@@ -495,7 +532,7 @@ test("employee IMEI intake, shipment completion, re-activation and grouped audit
   await logout(page);
 
   // ── Completed shipment disappears and returns 403 for employees ──────────
-  await signIn(page, username, password);
+  await signIn(page, username, rotatedPassword);
   await page.goto("/shipments");
   const activeListRes = await page.request.get("/api/shipments?pageSize=100");
   const activeListJson = (await activeListRes.json()) as {
@@ -536,9 +573,20 @@ test("admin database console inspects tables and safely clears operational data"
   await expect(page.getByText("Users & audit history stay intact")).toBeVisible();
   await expect(page.getByText("Local database tables")).toBeVisible();
 
-  // Inspecting the users table redacts password hashes.
+  // Inspecting the users table never returns credential material: the viewer
+  // projects an allowlisted set of safe columns, so password_hash is absent.
   await page.getByRole("button", { name: /Users/ }).first().click();
-  await expect(page.getByRole("cell", { name: "[redacted]" }).first()).toBeVisible();
+  await expect(
+    page.getByRole("columnheader", { name: "password_hash" }),
+  ).toHaveCount(0);
+  const usersPreview = await page.request.get("/api/admin/database/tables/users");
+  expect(usersPreview.status()).toBe(200);
+  const usersPreviewJson = (await usersPreview.json()) as {
+    columns: Array<{ name: string }>;
+    items: Array<Record<string, unknown>>;
+  };
+  expect(usersPreviewJson.columns.some((c) => c.name === "password_hash")).toBe(false);
+  expect(usersPreviewJson.items.every((row) => !("password_hash" in row))).toBe(true);
 
   // Wrong phrase keeps the confirm button disabled.
   await page.getByRole("button", { name: "Run preset" }).first().click();
@@ -634,10 +682,10 @@ test("admin database console inspects tables and safely clears operational data"
   const deniedJson = (await deniedRes.json()) as { total: number };
   expect(deniedJson.total).toBeGreaterThanOrEqual(2);
 
-  // Wipe all testing data: empties every business table, keeps users + audit
-  // logs, and leaves the database queryable with invoice triggers restored.
+  // Wipe all testing data destroys invoice records (dropping the immutability
+  // triggers), so it is gated behind ALLOW_DESTRUCTIVE_CLEAR. With the flag
+  // unset the clear must be refused, and nothing may be deleted.
   const usersBeforeWipe = (await (await page.request.get("/api/users?pageSize=100")).json()) as { total: number };
-  const auditBeforeWipe = (await (await page.request.get("/api/audit-logs?pageSize=1")).json()) as { total: number };
   // Wait out the admin clear cooldown (2s) after the previous clear.
   await new Promise((resolve) => setTimeout(resolve, 2200));
   const wipeRes = await postAsPage(page, "/api/admin/database/clear", {
@@ -646,35 +694,15 @@ test("admin database console inspects tables and safely clears operational data"
     confirmation: "CLEAR DATA",
     password: E2E_ADMIN.password,
   });
-  expect(wipeRes.status()).toBe(200);
-  const wipeBody = (await wipeRes.json()) as {
-    ok: boolean;
-    preset: string;
-    cleared: Record<string, number>;
-  };
-  expect(wipeBody.ok).toBe(true);
-  expect(wipeBody.preset).toBe("wipe_all");
+  expect(wipeRes.status()).toBe(403);
+  const wipeBody = (await wipeRes.json()) as { error: { code: string } };
+  expect(wipeBody.error.code).toBe("DESTRUCTIVE_CLEAR_DISABLED");
 
-  // Business tables are empty afterwards.
-  for (const path of [
-    "/api/orders?pageSize=1",
-    "/api/invoices?pageSize=1",
-    "/api/customers?pageSize=1",
-    "/api/suppliers?pageSize=1",
-    "/api/shipments?pageSize=1",
-    "/api/inventory?pageSize=1",
-  ]) {
-    const res = await page.request.get(path);
-    expect(res.status()).toBe(200);
-    const body = (await res.json()) as { total: number };
-    expect(body.total).toBe(0);
-  }
-
-  // Users survive the wipe; audit log is append-only and grew.
+  // Nothing was destroyed: users, invoices and the audit log are intact.
   const usersAfterWipe = (await (await page.request.get("/api/users?pageSize=100")).json()) as { total: number };
   expect(usersAfterWipe.total).toBe(usersBeforeWipe.total);
-  const auditAfterWipe = (await (await page.request.get("/api/audit-logs?pageSize=1")).json()) as { total: number };
-  expect(auditAfterWipe.total).toBeGreaterThan(auditBeforeWipe.total);
+  const invoicesAfterWipe = (await (await page.request.get("/api/invoices?pageSize=1")).json()) as { total: number };
+  expect(invoicesAfterWipe.total).toBeGreaterThanOrEqual(invoicesAfter.total);
 
   // DB stays queryable and the invoice triggers are still enforced: the
   // console still lists tables and a later invoice delete is blocked again.

@@ -1,5 +1,6 @@
 import { Router } from "express";
 import { eq } from "drizzle-orm";
+import crypto from "node:crypto";
 import { db } from "../../db/client";
 import { users, type User } from "../../db/schema";
 import {
@@ -18,13 +19,17 @@ import {
 } from "../../auth/session";
 import {
   currentUser,
-  requireAuth,
+  requireSession,
   resolveSessionUser,
 } from "../middleware/auth";
 
 export const authRouter = Router();
 
-/** Per-account lockout: a single account is locked regardless of source IP. */
+/**
+ * Per-account lockout: a single account is locked regardless of source IP.
+ * Keys are hashed and capped so an attacker cannot grow the map without bound
+ * by spraying arbitrary usernames.
+ */
 const MAX_ATTEMPTS = 5;
 const MAX_IP_ATTEMPTS = 20;
 const WINDOW_MS = 15 * 60 * 1000;
@@ -64,6 +69,24 @@ function recordFailure(key: string, nowMs: number): void {
   pruneExpired(nowMs);
 }
 
+/**
+ * Usernames are hashed before they become map keys. This bounds the key size
+ * (an arbitrary 4KB "username" cannot be stored verbatim), stops the map from
+ * being grown with per-attacker-chosen strings, and means the in-memory state
+ * never holds the plaintext account identifier.
+ */
+function usernameKey(rawUsername: string): string {
+  const digest = crypto
+    .createHash("sha256")
+    .update(rawUsername.trim().toLowerCase())
+    .digest("hex");
+  return `user:${digest}`;
+}
+
+function ipKeyOf(ip: string): string {
+  return `ip:${ip}`;
+}
+
 // Used to keep response timing similar when the username does not exist.
 const DUMMY_HASH = hashPassword("ledger-timing-dummy-password");
 
@@ -73,7 +96,7 @@ function publicUser(user: User) {
     username: user.username,
     role: user.role,
     isActive: user.isActive,
-    usesDefaultPassword: false,
+    usesDefaultPassword: Boolean(user.mustChangePassword),
   };
 }
 
@@ -86,8 +109,8 @@ authRouter.post("/auth/login", async (req, res) => {
   const input = parseBody(loginInputSchema, req.body);
   const username = input.username.trim();
   const ip = req.ip ?? "unknown";
-  const userKey = `user:${username.toLowerCase()}`;
-  const ipKey = `ip:${ip}`;
+  const userKey = usernameKey(username);
+  const ipKey = ipKeyOf(ip);
   const nowMs = Date.now();
 
   pruneExpired(nowMs);
@@ -96,8 +119,8 @@ authRouter.post("/auth/login", async (req, res) => {
     void logAudit({
       action: "login_rate_limited",
       entityType: "auth",
-      entityId: username,
-      details: { username, ip },
+      entityId: null,
+      details: { username: null, ip },
     });
     throw new AppError(
       429,
@@ -115,13 +138,17 @@ authRouter.post("/auth/login", async (req, res) => {
   if (!user || !passwordOk || !user.isActive) {
     recordFailure(userKey, nowMs);
     recordFailure(ipKey, nowMs);
+    // The audit reason is recorded for operators, never surfaced to the caller
+    // — the response is identical for unknown user, wrong password and
+    // inactive account, so the login endpoint cannot be used to enumerate
+    // usernames.
     void logAudit({
       userId: user?.id ?? null,
       action: "login_failed",
       entityType: "auth",
-      entityId: username,
+      entityId: user ? String(user.id) : null,
       details: {
-        username,
+        username: null,
         ip,
         reason: !user ? "unknown_user" : !passwordOk ? "bad_password" : "inactive",
       },
@@ -161,14 +188,16 @@ authRouter.post("/auth/logout", async (req, res) => {
   res.json({ ok: true });
 });
 
-authRouter.get("/auth/me", requireAuth, async (req, res) => {
+// requireSession (not requireAuth) so an account that still owes a password
+// change can read its own profile and see the pending flag.
+authRouter.get("/auth/me", requireSession, async (req, res) => {
   const actor = currentUser(req);
   const user = await loadUser(actor.id);
   if (!user) throw new AppError(401, "UNAUTHENTICATED", "Please sign in to continue.");
   res.json(publicUser(user));
 });
 
-authRouter.post("/auth/change-password", requireAuth, async (req, res) => {
+authRouter.post("/auth/change-password", requireSession, async (req, res) => {
   const actor = currentUser(req);
   const input = parseBody(changePasswordInputSchema, req.body);
   const user = await loadUser(actor.id);
@@ -182,10 +211,15 @@ authRouter.post("/auth/change-password", requireAuth, async (req, res) => {
   const passwordHash = hashPassword(input.newPassword);
   await db
     .update(users)
-    .set({ passwordHash, updatedAt: nowIso })
+    .set({ passwordHash, mustChangePassword: false, updatedAt: nowIso })
     .where(eq(users.id, user.id));
 
-  const updated = { ...user, passwordHash, updatedAt: nowIso };
+  const updated = {
+    ...user,
+    passwordHash,
+    mustChangePassword: false,
+    updatedAt: nowIso,
+  };
   setSessionCookie(
     res,
     createSessionToken(user.id, passwordHash),

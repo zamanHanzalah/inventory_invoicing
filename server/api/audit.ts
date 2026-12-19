@@ -6,6 +6,8 @@ export type AuthedUser = {
   id: number;
   username: string;
   role: "admin" | "manager" | "employee";
+  /** The account must rotate its password before using the app. */
+  mustChangePassword: boolean;
 };
 
 export type AuditInput = {

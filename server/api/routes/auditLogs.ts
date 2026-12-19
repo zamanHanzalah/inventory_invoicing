@@ -17,20 +17,50 @@ import {
 
 export const auditLogsRouter = Router();
 
-const SENSITIVE_DETAIL_KEYS = new Set([
-  "imeis",
-  "imei",
-  "supplierName",
-  "customerName",
-  "customerContactPerson",
-  "customerPhone",
-  "customerEmail",
-  "supplierContactPerson",
-  "supplierPhone",
-  "supplierEmail",
-]);
+/**
+ * Keys whose values always carry counterparty PII, regardless of the action.
+ * Audit rows are written by many call sites, so the key set is matched
+ * case-insensitively on a substring basis ("name", "previousName",
+ * "modelName", "phoneModelName", ...) rather than by an exact allowlist.
+ */
+const PII_KEY_PATTERN =
+  /(name|imei|email|phone|contact|address|username|password|secret|token)/i;
 
-/** Replaces sensitive values with a redacted marker for non-admin callers. */
+/** Any 15-digit run is an IMEI and is redacted wherever it appears. */
+const IMEI_VALUE_PATTERN = /^[0-9]{15}$/;
+
+function redactEntry(key: string, value: unknown): unknown {
+  // A key that can carry PII is always scrubbed, keeping only the key itself
+  // so the shape of the audit entry stays readable.
+  if (PII_KEY_PATTERN.test(key)) {
+    if (Array.isArray(value)) return value.map(() => "[redacted]");
+    return "[redacted]";
+  }
+  if (typeof value === "string" && IMEI_VALUE_PATTERN.test(value)) {
+    return "[redacted]";
+  }
+  return redactValue(value);
+}
+
+/**
+ * Recursively replaces PII values with a redacted marker for non-admin callers.
+ * Redaction is applied by key sensitivity *and* by value shape (15-digit IMEI
+ * runs), so an audit action that logs a name under a new key still cannot leak.
+ */
+function redactValue(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map((entry) => redactValue(entry));
+  if (typeof value === "string") {
+    return IMEI_VALUE_PATTERN.test(value) ? "[redacted]" : value;
+  }
+  if (!value || typeof value !== "object") return value;
+
+  const out: Record<string, unknown> = {};
+  for (const [key, entry] of Object.entries(value as Record<string, unknown>)) {
+    out[key] = redactEntry(key, redactValue(entry));
+  }
+  return out;
+}
+
 function redactDetails(details: string | null): string | null {
   if (!details) return details;
   let parsed: unknown;
@@ -39,25 +69,7 @@ function redactDetails(details: string | null): string | null {
   } catch {
     return null;
   }
-  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
-    return details;
-  }
-  const source = parsed as Record<string, unknown>;
-  const out: Record<string, unknown> = {};
-  for (const [key, value] of Object.entries(source)) {
-    if (SENSITIVE_DETAIL_KEYS.has(key)) {
-      if (key === "imeis" || key === "imei") {
-        out[key] = Array.isArray(value)
-          ? value.map(() => "[redacted]")
-          : "[redacted]";
-      } else {
-        out[key] = "[redacted]";
-      }
-      continue;
-    }
-    out[key] = value;
-  }
-  return JSON.stringify(out);
+  return JSON.stringify(redactValue(parsed));
 }
 
 // Audit logs are visible only to admin and manager — read-only, never editable.

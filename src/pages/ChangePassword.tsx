@@ -86,11 +86,12 @@ export default function ChangePassword() {
           </span>
           <div>
             <p className="font-semibold text-[hsl(26_72%_24%)]">
-              You're using the default admin password
+              You must choose a new password to continue
             </p>
             <p className="mt-0.5 text-[14px] leading-relaxed text-[hsl(26_72%_30%)]">
-              Replace <span className="font-mono">admin</span> with a password
-              only you know.
+              Your account still holds a one-time password that someone else
+              set — either the seeded admin password or one an administrator
+              reset. Pick a password only you know to unlock the workspace.
             </p>
           </div>
         </div>

@@ -140,13 +140,16 @@ usersRouter.post("/users", async (req, res) => {
     await db
       .insert(users)
       .values({
-        username,
-        passwordHash: hashPassword(input.password),
-        role: input.role,
-        isActive: true,
-        createdAt: now,
-        updatedAt: now,
-      })
+          username,
+          passwordHash: hashPassword(input.password),
+          role: input.role,
+          isActive: true,
+          // The password was picked by whoever created the account — the new
+          // user must choose their own before using the app.
+          mustChangePassword: true,
+          createdAt: now,
+          updatedAt: now,
+        })
       .returning()
   )[0];
 
@@ -247,9 +250,15 @@ usersRouter.post("/users/:id/password", async (req, res) => {
   }
 
   const input = parseBody(userPasswordInputSchema, req.body);
+  // A password an admin/manager sets is a temporary one: the account must
+  // choose its own on the next sign-in.
   await db
     .update(users)
-    .set({ passwordHash: hashPassword(input.password), updatedAt: new Date().toISOString() })
+    .set({
+      passwordHash: hashPassword(input.password),
+      mustChangePassword: true,
+      updatedAt: new Date().toISOString(),
+    })
     .where(eq(users.id, id));
 
   void logAudit({

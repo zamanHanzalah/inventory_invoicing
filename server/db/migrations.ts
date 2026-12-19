@@ -52,6 +52,7 @@ CREATE TABLE IF NOT EXISTS users (
   password_hash text NOT NULL,
   role text DEFAULT 'employee' NOT NULL,
   is_active integer DEFAULT 1 NOT NULL,
+  must_change_password integer DEFAULT 0 NOT NULL,
   created_at text NOT NULL,
   updated_at text NOT NULL,
   CONSTRAINT users_role_valid CHECK (role IN ('admin','manager','employee')),
@@ -189,7 +190,28 @@ CREATE TRIGGER IF NOT EXISTS audit_logs_no_delete BEFORE DELETE ON audit_logs
  */
 export function runMigrations(sqlite: BetterSqlite3Database.Database): void {
   sqlite.exec(DDL);
+  ensureAddedColumns(sqlite);
   dropObsoleteColumns(sqlite);
+}
+
+/**
+ * Adds columns introduced after the first release. `CREATE TABLE IF NOT EXISTS`
+ * never alters an existing table, so existing databases need an explicit
+ * `ALTER TABLE`. Idempotent: a column that already exists is skipped.
+ */
+function ensureAddedColumns(sqlite: BetterSqlite3Database.Database): void {
+  const hasColumn = (table: string, column: string): boolean => {
+    const rows = sqlite.prepare(`PRAGMA table_info(${table})`).all() as Array<{
+      name: string;
+    }>;
+    return rows.some((row) => row.name === column);
+  };
+
+  if (!hasColumn("users", "must_change_password")) {
+    sqlite.exec(
+      "ALTER TABLE users ADD COLUMN must_change_password integer DEFAULT 0 NOT NULL",
+    );
+  }
 }
 
 /**

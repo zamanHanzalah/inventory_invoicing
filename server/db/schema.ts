@@ -75,6 +75,14 @@ export const users = sqliteTable(
     passwordHash: text("password_hash").notNull(),
     role: text("role").notNull().default("employee"),
     isActive: integer("is_active", { mode: "boolean" }).notNull().default(true),
+    /**
+     * True when the password was set for the account by someone (or something)
+     * else — the seeded one-time admin password and admin/manager password
+     * resets. The account must rotate it before using the app.
+     */
+    mustChangePassword: integer("must_change_password", { mode: "boolean" })
+      .notNull()
+      .default(false),
     createdAt: text("created_at").notNull(),
     updatedAt: text("updated_at").notNull(),
   },
