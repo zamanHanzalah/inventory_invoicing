@@ -15,6 +15,7 @@ export const DB_PATH = path.resolve(process.cwd(), "database.sqlite");
 export const sqlite = new Database(DB_PATH);
 sqlite.pragma("journal_mode = WAL");
 sqlite.pragma("foreign_keys = ON");
+sqlite.pragma("busy_timeout = 10000");
 
 export const db = drizzle(sqlite, { schema });
 

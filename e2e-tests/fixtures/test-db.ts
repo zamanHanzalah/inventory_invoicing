@@ -14,6 +14,7 @@ export function testSqlite(): Database.Database {
   if (!sqlite) {
     sqlite = new Database(path.resolve(process.cwd(), "database.sqlite"));
     sqlite.pragma("foreign_keys = ON");
+    sqlite.pragma("busy_timeout = 10000");
   }
   return sqlite;
 }
