@@ -189,6 +189,38 @@ CREATE TRIGGER IF NOT EXISTS audit_logs_no_delete BEFORE DELETE ON audit_logs
  */
 export function runMigrations(sqlite: BetterSqlite3Database.Database): void {
   sqlite.exec(DDL);
+  dropObsoleteColumns(sqlite);
+}
+
+/**
+ * Drops columns that no longer exist in the current schema from tables that
+ * were created before the schema was simplified. Idempotent: a column that is
+ * already gone is skipped. Returns the names of the columns it removed.
+ */
+export function dropObsoleteColumns(sqlite: BetterSqlite3Database.Database): string[] {
+  const dropped: string[] = [];
+  const dropColumn = (table: string, column: string) => {
+    const columns = sqlite.prepare(`PRAGMA table_info(${table})`).all() as Array<{
+      name: string;
+    }>;
+    if (!columns.some((entry) => entry.name === column)) return;
+    try {
+      sqlite.exec(`ALTER TABLE ${table} DROP COLUMN ${column}`);
+      dropped.push(`${table}.${column}`);
+    } catch (error) {
+      console.warn(`[db] could not drop obsolete column ${table}.${column}:`, error);
+    }
+  };
+
+  // Old phone_models kept a per-shipment price/link on the catalogue row.
+  dropColumn("phone_models", "shipment_id");
+  dropColumn("phone_models", "unit_price");
+
+  // Old orders carried the customer as free text.
+  dropColumn("orders", "customer_name");
+  dropColumn("orders", "customer_contact");
+
+  return dropped;
 }
 
 export function migrationCount(): number {
