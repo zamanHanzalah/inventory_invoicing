@@ -242,7 +242,7 @@ export function errorHandler(
   }
 
   if (appError.status >= 500) {
-    console.error("[api] error:", appError.message);
+    console.error("[api] error:", appError.message, error);
   }
 
   res.status(appError.status).json({
