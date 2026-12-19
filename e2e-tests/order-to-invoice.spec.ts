@@ -71,6 +71,9 @@ async function signInAndRotatePassword(
   await page.getByLabel("New password", { exact: true }).fill(newPassword);
   await page.getByLabel("Confirm new password").fill(newPassword);
   await page.getByRole("button", { name: "Update password" }).click();
+  // The app leaves the change-password screen once the flag clears; wait for
+  // that navigation to settle so later clicks cannot race the redirect.
+  await expect(page).not.toHaveURL(/\/account\/password$/);
   await expect(
     page.getByRole("link", { name: "Dashboard", exact: true }),
   ).toBeVisible();

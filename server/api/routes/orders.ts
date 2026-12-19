@@ -203,12 +203,12 @@ ordersRouter.post("/orders", async (req, res) => {
     },
   });
 
-  res.status(201).json(await buildOrderDetail(created.id));
+  res.status(201).json(await buildOrderDetail(created.id, { access: "manager" }));
 });
 
 ordersRouter.get("/orders/:id", async (req, res) => {
   const id = parseId(req.params.id, "order id");
-  const detail = await buildOrderDetail(id);
+  const detail = await buildOrderDetail(id, { access: "manager" });
   if (!detail) throw notFound(MESSAGES.orderNotFound, "ORDER_NOT_FOUND");
   res.json(detail);
 });
@@ -262,7 +262,7 @@ ordersRouter.patch("/orders/:id", async (req, res) => {
     },
   });
 
-  res.json(await buildOrderDetail(id));
+  res.json(await buildOrderDetail(id, { access: "manager" }));
 });
 
 ordersRouter.delete("/orders/:id", async (req, res) => {
@@ -392,7 +392,7 @@ ordersRouter.post("/orders/:id/items", async (req, res) => {
     },
   });
 
-  res.status(existing ? 200 : 201).json(await buildOrderDetail(orderId));
+  res.status(existing ? 200 : 201).json(await buildOrderDetail(orderId, { access: "manager" }));
 });
 
 ordersRouter.patch("/orders/:id/items/:itemId", async (req, res) => {
@@ -454,5 +454,5 @@ ordersRouter.patch("/orders/:id/items/:itemId", async (req, res) => {
     },
   });
 
-  res.json(await buildOrderDetail(orderId));
+  res.json(await buildOrderDetail(orderId, { access: "manager" }));
 });

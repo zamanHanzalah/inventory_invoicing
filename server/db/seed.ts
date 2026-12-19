@@ -112,27 +112,32 @@ export async function backfillInventoryShipmentIds(db: Db): Promise<void> {
 
   if (unassigned.length === 0) return;
 
-  let attributed = 0;
+  // Resolve every lookup before the synchronous transaction callback.
+  const resolved = [];
   let unresolved = 0;
-  await db.transaction(async (tx) => {
-    for (const row of unassigned) {
-      const fromAudit = imeiShipment.get(row.imei);
-      let shipmentId = fromAudit ?? null;
+  for (const row of unassigned) {
+    const fromAudit = imeiShipment.get(row.imei);
+    let shipmentId = fromAudit ?? null;
 
-      if (shipmentId === null) {
-        const shipmentIds = await linkedTo(row.phoneModelId);
-        if (shipmentIds.length === 1) shipmentId = shipmentIds[0];
-      }
+    if (shipmentId === null) {
+      const shipmentIds = await linkedTo(row.phoneModelId);
+      if (shipmentIds.length === 1) shipmentId = shipmentIds[0];
+    }
 
-      if (shipmentId === null) {
-        unresolved += 1;
-        continue;
-      }
+    if (shipmentId === null) {
+      unresolved += 1;
+      continue;
+    }
+    resolved.push({ id: row.id, shipmentId });
+  }
 
-      await tx
-        .update(inventoryItems)
-        .set({ shipmentId })
-        .where(eq(inventoryItems.id, row.id));
+  let attributed = 0;
+  db.transaction((tx) => {
+    for (const row of resolved) {
+      tx.update(inventoryItems)
+        .set({ shipmentId: row.shipmentId })
+        .where(eq(inventoryItems.id, row.id))
+        .run();
       attributed += 1;
     }
   });
@@ -217,87 +222,86 @@ export async function seedIfEmpty(db: Db): Promise<void> {
     },
   ];
 
-  await db.transaction(async (tx) => {
-    const supplier = (
-      await tx
-        .insert(suppliers)
-        .values({
-          name: "Shenzhen Ridge Telecom",
-          contactPerson: "Lena Zhou",
-          phone: "+86 755 5550 0142",
-          email: "orders@ridge-telecom.example",
-          createdAt: nowIso,
-          updatedAt: nowIso,
-        })
-        .returning()
-    )[0];
+  db.transaction((tx) => {
+    const supplier = tx
+      .insert(suppliers)
+      .values({
+        name: "Shenzhen Ridge Telecom",
+        contactPerson: "Lena Zhou",
+        phone: "+86 755 5550 0142",
+        email: "orders@ridge-telecom.example",
+        createdAt: nowIso,
+        updatedAt: nowIso,
+      })
+      .returning()
+      .get();
 
-    const customer = (
-      await tx
-        .insert(customers)
-        .values({
-          name: "Maya Okafor",
-          contactPerson: "Maya Okafor",
-          email: "maya@northline-mobile.example",
-          phone: "+44 20 7946 0958",
-          address: "14 Harbour Yard, London",
-          createdAt: nowIso,
-          updatedAt: nowIso,
-        })
-        .returning()
-    )[0];
+    const customer = tx
+      .insert(customers)
+      .values({
+        name: "Maya Okafor",
+        contactPerson: "Maya Okafor",
+        email: "maya@northline-mobile.example",
+        phone: "+44 20 7946 0958",
+        address: "14 Harbour Yard, London",
+        createdAt: nowIso,
+        updatedAt: nowIso,
+      })
+      .returning()
+      .get();
 
-    const shipment = (
-      await tx
-        .insert(shipments)
-        .values({
-          shipmentDate: localIsoDate(shipmentDate),
-          supplierId: supplier.id,
-          notes: "Demo shipment — 3 models, 12 units, EU spec.",
-        })
-        .returning()
-    )[0];
+    const shipment = tx
+      .insert(shipments)
+      .values({
+        shipmentDate: localIsoDate(shipmentDate),
+        supplierId: supplier.id,
+        notes: "Demo shipment — 3 models, 12 units, EU spec.",
+      })
+      .returning()
+      .get();
 
     const modelRows = [];
     for (const entry of catalogue) {
-      const model = (
-        await tx
-          .insert(phoneModels)
-          .values({ modelName: entry.modelName, createdAt: nowIso })
-          .returning()
-      )[0];
-      await tx.insert(shipmentPhoneModels).values({
-        shipmentId: shipment.id,
-        phoneModelId: model.id,
-        createdAt: nowIso,
-      });
+      const model = tx
+        .insert(phoneModels)
+        .values({ modelName: entry.modelName, createdAt: nowIso })
+        .returning()
+        .get();
+      tx.insert(shipmentPhoneModels)
+        .values({
+          shipmentId: shipment.id,
+          phoneModelId: model.id,
+          createdAt: nowIso,
+        })
+        .run();
       modelRows.push(model);
     }
 
     for (let i = 0; i < catalogue.length; i += 1) {
-      await tx.insert(inventoryItems).values(
-        catalogue[i].imeis.map((imei) => ({
-          phoneModelId: modelRows[i].id,
-          imei,
-          status: "in_stock" as const,
-          receivedAt: nowIso,
-          shipmentId: shipment.id,
-        })),
-      );
+      tx.insert(inventoryItems)
+        .values(
+          catalogue[i].imeis.map((imei) => ({
+            phoneModelId: modelRows[i].id,
+            imei,
+            status: "in_stock" as const,
+            receivedAt: nowIso,
+            shipmentId: shipment.id,
+          })),
+        )
+        .run();
     }
 
     const today = localIsoDate(now).replace(/-/g, "");
-    const order = (
-      await tx
-        .insert(orders)
-        .values({
-          orderNumber: `ORD-${today}-001`,
-          customerId: customer.id,
-          createdAt: nowIso,
-          status: "draft",
-        })
-        .returning()
-    )[0];
+    const order = tx
+      .insert(orders)
+      .values({
+        orderNumber: `ORD-${today}-001`,
+        customerId: customer.id,
+        createdAt: nowIso,
+        status: "draft",
+      })
+      .returning()
+      .get();
 
     const seededLines: Array<{ modelIndex: number; imeiIndex: number }> = [
       { modelIndex: 0, imeiIndex: 0 },
@@ -308,32 +312,31 @@ export async function seedIfEmpty(db: Db): Promise<void> {
       const model = modelRows[line.modelIndex];
       const imei = catalogue[line.modelIndex].imeis[line.imeiIndex];
 
-      await tx
-        .update(inventoryItems)
+      tx.update(inventoryItems)
         .set({ status: "sold", soldAt: nowIso, orderId: order.id })
-        .where(sql`imei = ${imei}`);
+        .where(sql`imei = ${imei}`)
+        .run();
 
-      const existingLine = (
-        await tx
-          .select()
-          .from(orderItems)
-          .where(
-            sql`order_id = ${order.id} AND phone_model_id = ${model.id}`,
-          )
-      )[0];
+      const existingLine = tx
+        .select()
+        .from(orderItems)
+        .where(sql`order_id = ${order.id} AND phone_model_id = ${model.id}`)
+        .get();
 
       if (existingLine) {
-        await tx
-          .update(orderItems)
+        tx.update(orderItems)
           .set({ quantity: existingLine.quantity + 1 })
-          .where(sql`id = ${existingLine.id}`);
+          .where(sql`id = ${existingLine.id}`)
+          .run();
       } else {
-        await tx.insert(orderItems).values({
-          orderId: order.id,
-          phoneModelId: model.id,
-          quantity: 1,
-          unitPrice: catalogue[line.modelIndex].sellingPrice,
-        });
+        tx.insert(orderItems)
+          .values({
+            orderId: order.id,
+            phoneModelId: model.id,
+            quantity: 1,
+            unitPrice: catalogue[line.modelIndex].sellingPrice,
+          })
+          .run();
       }
     }
   });

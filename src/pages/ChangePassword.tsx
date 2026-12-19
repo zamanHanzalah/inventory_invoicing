@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { useNavigate } from "react-router-dom";
 import { useForm } from "react-hook-form";
 import { zodResolver } from "@hookform/resolvers/zod";
 import { KeyRound, Loader2 } from "lucide-react";
@@ -24,6 +25,7 @@ import {
 
 export default function ChangePassword() {
   const { user } = useAuth();
+  const navigate = useNavigate();
   const changePassword = useChangePassword();
   const [serverError, setServerError] = useState<string | null>(null);
 
@@ -50,6 +52,9 @@ export default function ChangePassword() {
         newPassword: "",
         confirmPassword: "",
       });
+      // The forced-rotation gate is lifted the moment the flag clears, so take
+      // the user back into the app instead of leaving them on this screen.
+      navigate("/", { replace: true });
     } catch (error) {
       if (error instanceof ApiError) {
         if (error.fields || error.field) {

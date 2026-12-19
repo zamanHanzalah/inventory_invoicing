@@ -112,8 +112,8 @@ inventoryRouter.get("/inventory", requireAuth, async (req, res) => {
 
   const countsRows = await db
     .select({
-      inStock: sql<number>`coalesce(sum(case when status = 'in_stock' then 1 else 0 end), 0)`,
-      sold: sql<number>`coalesce(sum(case when status = 'sold' then 1 else 0 end), 0)`,
+      inStock: sql<number>`coalesce(sum(case when ${inventoryItems.status} = 'in_stock' then 1 else 0 end), 0)`,
+      sold: sql<number>`coalesce(sum(case when ${inventoryItems.status} = 'sold' then 1 else 0 end), 0)`,
     })
     .from(inventoryItems)
     .leftJoin(shipments, eq(shipments.id, inventoryItems.shipmentId))
