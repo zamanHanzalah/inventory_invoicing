@@ -177,7 +177,7 @@ export async function ensureMissingInvoices(db: Db): Promise<void> {
 
     await db.insert(invoices).values({
       orderId: order.id,
-      invoiceNumber: await nextInvoiceNumber(db, date),
+      invoiceNumber: nextInvoiceNumber(db, date),
       totalUnits,
       grandTotal,
       createdAt: new Date().toISOString(),

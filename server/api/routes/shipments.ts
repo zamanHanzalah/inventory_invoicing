@@ -374,18 +374,20 @@ shipmentsRouter.delete("/shipments/:id", requireManager, async (req, res) => {
 
   let removedImeis = 0;
   let removedModels = 0;
-  await db.transaction(async (tx) => {
-    const removed = await tx
+  db.transaction((tx) => {
+    const removed = tx
       .delete(inventoryItems)
       .where(eq(inventoryItems.shipmentId, id))
-      .returning({ id: inventoryItems.id });
+      .returning({ id: inventoryItems.id })
+      .all();
     removedImeis = removed.length;
-    const links = await tx
+    const links = tx
       .delete(shipmentPhoneModels)
       .where(eq(shipmentPhoneModels.shipmentId, id))
-      .returning({ id: shipmentPhoneModels.id });
+      .returning({ id: shipmentPhoneModels.id })
+      .all();
     removedModels = links.length;
-    await tx.delete(shipments).where(eq(shipments.id, id));
+    tx.delete(shipments).where(eq(shipments.id, id)).run();
   });
 
   void logAudit({

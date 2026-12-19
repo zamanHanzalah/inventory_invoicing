@@ -276,19 +276,20 @@ ordersRouter.delete("/orders/:id", async (req, res) => {
   }
 
   let releasedUnits = 0;
-  await db.transaction(async (tx) => {
-    const assignedRows = await tx
+  db.transaction((tx) => {
+    const assignedRows = tx
       .select({ count: sql<number>`count(*)` })
       .from(inventoryItems)
-      .where(eq(inventoryItems.orderId, id));
-    releasedUnits = Number(assignedRows[0]?.count ?? 0);
+      .where(eq(inventoryItems.orderId, id))
+      .get();
+    releasedUnits = Number(assignedRows?.count ?? 0);
 
-    await tx
-      .update(inventoryItems)
+    tx.update(inventoryItems)
       .set({ status: "in_stock", soldAt: null, orderId: null })
-      .where(eq(inventoryItems.orderId, id));
-    await tx.delete(orderItems).where(eq(orderItems.orderId, id));
-    await tx.delete(orders).where(eq(orders.id, id));
+      .where(eq(inventoryItems.orderId, id))
+      .run();
+    tx.delete(orderItems).where(eq(orderItems.orderId, id)).run();
+    tx.delete(orders).where(eq(orders.id, id)).run();
   });
 
   void logAudit({

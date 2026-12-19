@@ -238,6 +238,14 @@ export function errorHandler(
     } else {
       console.error("[api] unhandled error:", error);
       appError = new AppError(500, "INTERNAL_ERROR", "Something went wrong on the server.");
+      if (process.env.NODE_ENV !== "production") {
+        const stack = (error as Error)?.stack ?? String(error);
+        appError = new AppError(
+          500,
+          "INTERNAL_ERROR",
+          `DEBUG: ${(error as Error)?.message ?? String(error)} || STACK: ${stack.replace(/\s+/g, " ").slice(0, 1500)}`,
+        );
+      }
     }
   }
 

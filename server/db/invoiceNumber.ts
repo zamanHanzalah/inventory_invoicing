@@ -5,17 +5,21 @@ import { invoices } from "./schema";
 
 type DbLike = Pick<BetterSQLite3Database<typeof schema>, "select">;
 
-/** Next sequential immutable invoice number for the day: INV-YYYYMMDD-NNN. */
-export async function nextInvoiceNumber(
+/**
+ * Next sequential immutable invoice number for the day: INV-YYYYMMDD-NNN.
+ * Synchronous so it can run inside a better-sqlite3 transaction callback.
+ */
+export function nextInvoiceNumber(
   db: DbLike,
   date: Date = new Date(),
-): Promise<string> {
+): string {
   const day = date.toISOString().slice(0, 10).replace(/-/g, "");
   const prefix = `INV-${day}-`;
-  const rows = await db
+  const rows = db
     .select({ invoiceNumber: invoices.invoiceNumber })
     .from(invoices)
-    .where(like(invoices.invoiceNumber, `${prefix}%`));
+    .where(like(invoices.invoiceNumber, `${prefix}%`))
+    .all();
 
   let highest = 0;
   for (const row of rows) {

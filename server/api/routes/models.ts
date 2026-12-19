@@ -242,13 +242,13 @@ modelsRouter.patch(
     if (!model) throw notFound(MESSAGES.modelNotFound, "MODEL_NOT_FOUND");
 
     let updatedUnits = 0;
-    await db.transaction(async (tx) => {
-      await tx
-        .update(shipmentPhoneModels)
+    db.transaction((tx) => {
+      tx.update(shipmentPhoneModels)
         .set({ cost: input.cost })
-        .where(eq(shipmentPhoneModels.id, link.id));
+        .where(eq(shipmentPhoneModels.id, link.id))
+        .run();
 
-      const result = await tx
+      const result = tx
         .update(inventoryItems)
         .set({ cost: input.cost })
         .where(
@@ -258,7 +258,8 @@ modelsRouter.patch(
             eq(inventoryItems.status, "in_stock"),
           ),
         )
-        .returning({ id: inventoryItems.id });
+        .returning({ id: inventoryItems.id })
+        .all();
       updatedUnits = result.length;
     });
 
@@ -328,11 +329,11 @@ modelsRouter.delete("/models/:id", requireAuth, requireManager, async (req, res)
     .where(eq(shipmentPhoneModels.phoneModelId, id));
   const shipmentIds = linkedShipments.map((row) => row.shipmentId);
 
-  await db.transaction(async (tx) => {
-    await tx
-      .delete(shipmentPhoneModels)
-      .where(eq(shipmentPhoneModels.phoneModelId, id));
-    await tx.delete(phoneModels).where(eq(phoneModels.id, id));
+  db.transaction((tx) => {
+    tx.delete(shipmentPhoneModels)
+      .where(eq(shipmentPhoneModels.phoneModelId, id))
+      .run();
+    tx.delete(phoneModels).where(eq(phoneModels.id, id)).run();
   });
 
   void logAudit({
@@ -451,7 +452,9 @@ modelsRouter.post("/models/:id/imeis", requireAuth, async (req, res) => {
   const nowIso = new Date().toISOString();
   const single = rawList.length === 1;
 
-  const results = await db.transaction(async (tx): Promise<IntakeResult[]> => {
+  // better-sqlite3 is a synchronous driver: drizzle hands this callback straight
+  // to `sqlite.transaction()`, which rejects a function that returns a promise.
+  const results = db.transaction((tx): IntakeResult[] => {
     const out: IntakeResult[] = [];
     const seenInBatch = new Set<string>();
 
@@ -473,12 +476,11 @@ modelsRouter.post("/models/:id/imeis", requireAuth, async (req, res) => {
         continue;
       }
 
-      const existing = (
-        await tx
-          .select({ id: inventoryItems.id })
-          .from(inventoryItems)
-          .where(eq(inventoryItems.imei, imei))
-      )[0];
+      const existing = tx
+        .select({ id: inventoryItems.id })
+        .from(inventoryItems)
+        .where(eq(inventoryItems.imei, imei))
+        .get();
 
       if (existing) {
         out.push({
@@ -490,14 +492,16 @@ modelsRouter.post("/models/:id/imeis", requireAuth, async (req, res) => {
         continue;
       }
 
-      await tx.insert(inventoryItems).values({
-        phoneModelId: id,
-        imei,
-        status: "in_stock",
-        receivedAt: nowIso,
-        cost: target.cost ?? null,
-        shipmentId: target.shipmentId,
-      });
+      tx.insert(inventoryItems)
+        .values({
+          phoneModelId: id,
+          imei,
+          status: "in_stock",
+          receivedAt: nowIso,
+          cost: target.cost ?? null,
+          shipmentId: target.shipmentId,
+        })
+        .run();
 
       seenInBatch.add(imei);
       out.push({ input: raw, imei, ok: true });
