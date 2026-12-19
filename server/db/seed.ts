@@ -1,5 +1,5 @@
 import crypto from "node:crypto";
-import type { NodePgDatabase } from "drizzle-orm/node-postgres";
+import type { BetterSQLite3Database } from "drizzle-orm/better-sqlite3";
 import { and, eq, sql } from "drizzle-orm";
 import * as schema from "./schema";
 import {
@@ -18,7 +18,7 @@ import {
 import { hashPassword } from "../auth/passwords";
 import { nextInvoiceNumber } from "./invoiceNumber";
 
-type Db = NodePgDatabase<typeof schema>;
+type Db = BetterSQLite3Database<typeof schema>;
 
 function localIsoDate(date: Date): string {
   const y = date.getFullYear();

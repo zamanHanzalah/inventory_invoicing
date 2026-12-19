@@ -1,8 +1,8 @@
 import { Router } from "express";
 import { z } from "zod";
 import { eq } from "drizzle-orm";
-import type { PoolClient } from "pg";
-import { db, pool } from "../../db/client";
+import type { Database } from "better-sqlite3";
+import { db, sqlite } from "../../db/client";
 import { users } from "../../db/schema";
 import {
   CLEAR_DATA_CONFIRMATION,
@@ -130,12 +130,12 @@ const PRESET_META = {
 type PresetKey = keyof typeof PRESET_META;
 
 const INVOICE_TRIGGER_DROP_SQL = [
-  "DROP TRIGGER IF EXISTS invoices_no_update ON invoices",
-  "DROP TRIGGER IF EXISTS invoices_no_delete ON invoices",
+  "DROP TRIGGER IF EXISTS invoices_no_update",
+  "DROP TRIGGER IF EXISTS invoices_no_delete",
 ];
 const INVOICE_TRIGGER_CREATE_SQL = [
-  "CREATE TRIGGER invoices_no_update BEFORE UPDATE ON invoices FOR EACH ROW EXECUTE FUNCTION invoices_immutable()",
-  "CREATE TRIGGER invoices_no_delete BEFORE DELETE ON invoices FOR EACH ROW EXECUTE FUNCTION invoices_immutable()",
+  "CREATE TRIGGER invoices_no_update BEFORE UPDATE ON invoices BEGIN SELECT RAISE(ABORT, 'invoices are immutable'); END",
+  "CREATE TRIGGER invoices_no_delete BEFORE DELETE ON invoices BEGIN SELECT RAISE(ABORT, 'invoices are immutable'); END",
 ];
 
 const clearSchema = z.object({
@@ -153,47 +153,49 @@ function quoteIdent(name: string): string {
   return `"${name.replace(/"/g, '""')}"`;
 }
 
-type Queryable = { query: PoolClient["query"] };
+type SqlRun = { changes: number };
 
-async function runInTransaction<T>(fn: (client: PoolClient) => Promise<T>): Promise<T> {
-  const client = await pool.connect();
+function runQuery(sqlText: string, params: unknown[] = []): SqlRun {
+  const stmt = sqlite.prepare(sqlText);
+  const info = stmt.run(...params);
+  return { changes: Number(info.changes ?? 0) };
+}
+
+function queryRows<T = Record<string, unknown>>(
+  sqlText: string,
+  params: unknown[] = [],
+): T[] {
+  return sqlite.prepare(sqlText).all(...params) as T[];
+}
+
+function runInTransaction<T>(fn: (client: Database) => T): T {
+  const tx = sqlite.transaction((inner: Database) => fn(inner));
+  return tx(sqlite);
+}
+
+function withoutInvoiceTriggers<T>(client: Database, fn: () => T): T {
+  for (const sqlText of INVOICE_TRIGGER_DROP_SQL) client.exec(sqlText);
   try {
-    await client.query("BEGIN");
-    const result = await fn(client);
-    await client.query("COMMIT");
-    return result;
-  } catch (error) {
-    await client.query("ROLLBACK").catch(() => undefined);
-    throw error;
+    return fn();
   } finally {
-    client.release();
+    for (const sqlText of INVOICE_TRIGGER_CREATE_SQL) client.exec(sqlText);
   }
 }
 
-async function withoutInvoiceTriggers<T>(
-  client: PoolClient,
-  fn: () => Promise<T>,
-): Promise<T> {
-  for (const sqlText of INVOICE_TRIGGER_DROP_SQL) await client.query(sqlText);
-  try {
-    return await fn();
-  } finally {
-    for (const sqlText of INVOICE_TRIGGER_CREATE_SQL) await client.query(sqlText);
-  }
+function countOf(client: Database, table: string): number {
+  const row = client
+    .prepare(`SELECT COUNT(*) AS count FROM ${quoteIdent(table)}`)
+    .get() as { count: number } | undefined;
+  return Number(row?.count ?? 0);
 }
 
-async function countOf(q: Queryable, table: string): Promise<number> {
-  const res = await q.query(`SELECT COUNT(*)::int AS count FROM ${quoteIdent(table)}`);
-  return Number(res.rows[0]?.count ?? 0);
-}
-
-async function tableList() {
+function tableList() {
   const out = [];
   for (const table of DATABASE_TABLES) {
     out.push({
       name: table.name,
       label: table.label,
-      rowCount: await countOf(pool, table.name),
+      rowCount: countOf(sqlite, table.name),
       clearable: table.clearable,
       lockedReason: table.lockedReason ?? null,
       clearRule: table.clearRule ?? null,
@@ -228,13 +230,18 @@ function mergeOperations(results: ClearOperationResult[]): ClearOperationResult 
   return merged;
 }
 
-async function clearPackingQueueRows(q: Queryable): Promise<ClearOperationResult> {
-  const totalOrders = await countOf(q, "orders");
-  const totalInventory = await countOf(q, "inventory_items");
-  const candidateRes = await q.query(
-    `SELECT COUNT(*)::int AS count FROM orders WHERE status IN ('draft','packed')`,
+function scalarCount(client: Database, sqlText: string, params: unknown[] = []): number {
+  const row = client.prepare(sqlText).get(...params) as { count: number } | undefined;
+  return Number(row?.count ?? 0);
+}
+
+function clearPackingQueueRows(client: Database): ClearOperationResult {
+  const totalOrders = countOf(client, "orders");
+  const totalInventory = countOf(client, "inventory_items");
+  const candidateOrders = scalarCount(
+    client,
+    `SELECT COUNT(*) AS count FROM orders WHERE status IN ('draft','packed')`,
   );
-  const candidateOrders = Number(candidateRes.rows[0]?.count ?? 0);
 
   if (candidateOrders === 0) {
     return {
@@ -246,20 +253,20 @@ async function clearPackingQueueRows(q: Queryable): Promise<ClearOperationResult
 
   const candidateWhere =
     "order_id IN (SELECT id FROM orders WHERE status IN ('draft','packed'))";
-  const releasedRes = await q.query(
-    `SELECT COUNT(*)::int AS count FROM inventory_items WHERE ${candidateWhere}`,
+  const releasedImeis = scalarCount(
+    client,
+    `SELECT COUNT(*) AS count FROM inventory_items WHERE ${candidateWhere}`,
   );
-  const releasedImeis = Number(releasedRes.rows[0]?.count ?? 0);
-  const orderItemsRes = await q.query(
-    `SELECT COUNT(*)::int AS count FROM order_items WHERE ${candidateWhere}`,
+  const orderItemsCount = scalarCount(
+    client,
+    `SELECT COUNT(*) AS count FROM order_items WHERE ${candidateWhere}`,
   );
-  const orderItemsCount = Number(orderItemsRes.rows[0]?.count ?? 0);
 
-  await q.query(
+  runQuery(
     `UPDATE inventory_items SET status = 'in_stock', sold_at = NULL, order_id = NULL WHERE ${candidateWhere}`,
   );
-  await q.query(`DELETE FROM order_items WHERE ${candidateWhere}`);
-  await q.query(`DELETE FROM orders WHERE status IN ('draft','packed')`);
+  runQuery(`DELETE FROM order_items WHERE ${candidateWhere}`);
+  runQuery(`DELETE FROM orders WHERE status IN ('draft','packed')`);
 
   return {
     cleared: { orders: candidateOrders, order_items: orderItemsCount },
@@ -271,17 +278,16 @@ async function clearPackingQueueRows(q: Queryable): Promise<ClearOperationResult
   };
 }
 
-async function clearInStockInventory(q: Queryable): Promise<ClearOperationResult> {
-  const total = await countOf(q, "inventory_items");
-  const res = await q.query(
+function clearInStockInventory(client: Database): ClearOperationResult {
+  const total = countOf(client, "inventory_items");
+  const deleted = runQuery(
     `DELETE FROM inventory_items
      WHERE status = 'in_stock'
        AND order_id IS NULL
        AND NOT EXISTS (
          SELECT 1 FROM order_items oi WHERE oi.phone_model_id = inventory_items.phone_model_id
        )`,
-  );
-  const deleted = res.rowCount ?? 0;
+  ).changes;
   return {
     cleared: { inventory_items: deleted },
     skipped: { inventory_items: total - deleted },
@@ -289,9 +295,9 @@ async function clearInStockInventory(q: Queryable): Promise<ClearOperationResult
   };
 }
 
-async function clearUnusedPhoneModels(q: Queryable): Promise<ClearOperationResult> {
-  const total = await countOf(q, "phone_models");
-  const res = await q.query(
+function clearUnusedPhoneModels(client: Database): ClearOperationResult {
+  const total = countOf(client, "phone_models");
+  const deleted = runQuery(
     `DELETE FROM phone_models
      WHERE NOT EXISTS (
        SELECT 1 FROM inventory_items ii WHERE ii.phone_model_id = phone_models.id
@@ -299,8 +305,7 @@ async function clearUnusedPhoneModels(q: Queryable): Promise<ClearOperationResul
      AND NOT EXISTS (
        SELECT 1 FROM order_items oi WHERE oi.phone_model_id = phone_models.id
      )`,
-  );
-  const deleted = res.rowCount ?? 0;
+  ).changes;
   return {
     cleared: { phone_models: deleted },
     skipped: { phone_models: total - deleted },
@@ -308,9 +313,9 @@ async function clearUnusedPhoneModels(q: Queryable): Promise<ClearOperationResul
   };
 }
 
-async function clearDeletableShipments(q: Queryable): Promise<ClearOperationResult> {
-  const total = await countOf(q, "shipments");
-  const candidatesRes = await q.query(
+function clearDeletableShipments(client: Database): ClearOperationResult {
+  const total = countOf(client, "shipments");
+  const rows = queryRows<{ id: number }>(
     `SELECT s.id AS id
      FROM shipments s
      WHERE NOT EXISTS (
@@ -323,7 +328,7 @@ async function clearDeletableShipments(q: Queryable): Promise<ClearOperationResu
          )
      )`,
   );
-  const ids = (candidatesRes.rows as Array<{ id: number }>).map((row) => row.id);
+  const ids = rows.map((row) => row.id);
 
   if (ids.length === 0) {
     return {
@@ -333,15 +338,15 @@ async function clearDeletableShipments(q: Queryable): Promise<ClearOperationResu
     };
   }
 
-  const placeholders = ids.map((_, i) => `$${i + 1}`).join(", ");
-  const linkRes = await q.query(
-    `SELECT COUNT(*)::int AS count FROM shipment_phone_models WHERE shipment_id IN (${placeholders})`,
+  const placeholders = ids.map(() => "?").join(", ");
+  const cascadedLinks = scalarCount(
+    client,
+    `SELECT COUNT(*) AS count FROM shipment_phone_models WHERE shipment_id IN (${placeholders})`,
     ids,
   );
-  const cascadedLinks = Number(linkRes.rows[0]?.count ?? 0);
 
-  await q.query(`DELETE FROM shipment_phone_models WHERE shipment_id IN (${placeholders})`, ids);
-  await q.query(`DELETE FROM shipments WHERE id IN (${placeholders})`, ids);
+  runQuery(`DELETE FROM shipment_phone_models WHERE shipment_id IN (${placeholders})`, ids);
+  runQuery(`DELETE FROM shipments WHERE id IN (${placeholders})`, ids);
 
   return {
     cleared: { shipments: ids.length, shipment_phone_models: cascadedLinks },
@@ -350,13 +355,12 @@ async function clearDeletableShipments(q: Queryable): Promise<ClearOperationResu
   };
 }
 
-async function clearUnreferencedCustomers(q: Queryable): Promise<ClearOperationResult> {
-  const total = await countOf(q, "customers");
-  const res = await q.query(
+function clearUnreferencedCustomers(client: Database): ClearOperationResult {
+  const total = countOf(client, "customers");
+  const deleted = runQuery(
     `DELETE FROM customers
      WHERE NOT EXISTS (SELECT 1 FROM orders o WHERE o.customer_id = customers.id)`,
-  );
-  const deleted = res.rowCount ?? 0;
+  ).changes;
   return {
     cleared: { customers: deleted },
     skipped: { customers: total - deleted },
@@ -364,13 +368,12 @@ async function clearUnreferencedCustomers(q: Queryable): Promise<ClearOperationR
   };
 }
 
-async function clearUnreferencedSuppliers(q: Queryable): Promise<ClearOperationResult> {
-  const total = await countOf(q, "suppliers");
-  const res = await q.query(
+function clearUnreferencedSuppliers(client: Database): ClearOperationResult {
+  const total = countOf(client, "suppliers");
+  const deleted = runQuery(
     `DELETE FROM suppliers
      WHERE NOT EXISTS (SELECT 1 FROM shipments s WHERE s.supplier_id = suppliers.id)`,
-  );
-  const deleted = res.rowCount ?? 0;
+  ).changes;
   return {
     cleared: { suppliers: deleted },
     skipped: { suppliers: total - deleted },
@@ -378,61 +381,61 @@ async function clearUnreferencedSuppliers(q: Queryable): Promise<ClearOperationR
   };
 }
 
-async function clearUnusedStockAndRecords(q: Queryable): Promise<ClearOperationResult> {
+function clearUnusedStockAndRecords(client: Database): ClearOperationResult {
   return mergeOperations([
-    await clearInStockInventory(q),
-    await clearDeletableShipments(q),
-    await clearUnusedPhoneModels(q),
-    await clearUnreferencedCustomers(q),
-    await clearUnreferencedSuppliers(q),
+    clearInStockInventory(client),
+    clearDeletableShipments(client),
+    clearUnusedPhoneModels(client),
+    clearUnreferencedCustomers(client),
+    clearUnreferencedSuppliers(client),
   ]);
 }
 
-async function deleteAllRows(q: Queryable, table: string): Promise<number> {
-  const count = await countOf(q, table);
-  if (count > 0) await q.query(`DELETE FROM ${quoteIdent(table)}`);
+function deleteAllRows(client: Database, table: string): number {
+  const count = countOf(client, table);
+  if (count > 0) runQuery(`DELETE FROM ${quoteIdent(table)}`);
   return count;
 }
 
-async function hardClearOrders(client: PoolClient): Promise<ClearOperationResult> {
-  return withoutInvoiceTriggers(client, async () => {
-    const invoices = await deleteAllRows(client, "invoices");
-    const orderItems = await deleteAllRows(client, "order_items");
-    const released = await client.query(
+function hardClearOrders(client: Database): ClearOperationResult {
+  return withoutInvoiceTriggers(client, () => {
+    const invoices = deleteAllRows(client, "invoices");
+    const orderItems = deleteAllRows(client, "order_items");
+    const releasedImeis = runQuery(
       "UPDATE inventory_items SET status = 'in_stock', sold_at = NULL, order_id = NULL WHERE order_id IS NOT NULL",
-    );
-    const releasedImeis = released.rowCount ?? 0;
-    const orders = await deleteAllRows(client, "orders");
+    ).changes;
+    const orders = deleteAllRows(client, "orders");
     return { cleared: { orders, order_items: orderItems, invoices }, skipped: {}, releasedImeis };
   });
 }
 
-async function hardClearInvoices(client: PoolClient): Promise<ClearOperationResult> {
-  return withoutInvoiceTriggers(client, async () => {
-    const affected = await client.query(
-      "SELECT COUNT(*)::int AS count FROM orders WHERE status = 'invoiced'",
+function hardClearInvoices(client: Database): ClearOperationResult {
+  return withoutInvoiceTriggers(client, () => {
+    const affected = scalarCount(
+      client,
+      "SELECT COUNT(*) AS count FROM orders WHERE status = 'invoiced'",
     );
-    const invoices = await deleteAllRows(client, "invoices");
-    await client.query("UPDATE orders SET status = 'packed' WHERE status = 'invoiced'");
+    const invoices = deleteAllRows(client, "invoices");
+    runQuery("UPDATE orders SET status = 'packed' WHERE status = 'invoiced'");
     return {
-      cleared: { invoices, orders_uninvoiced: Number(affected.rows[0]?.count ?? 0) },
+      cleared: { invoices, orders_uninvoiced: affected },
       skipped: {},
       releasedImeis: 0,
     };
   });
 }
 
-async function hardClearShipments(q: Queryable): Promise<ClearOperationResult> {
-  const links = await deleteAllRows(q, "shipment_phone_models");
-  const shipments = await deleteAllRows(q, "shipments");
+function hardClearShipments(client: Database): ClearOperationResult {
+  const links = deleteAllRows(client, "shipment_phone_models");
+  const shipments = deleteAllRows(client, "shipments");
   return { cleared: { shipments, shipment_phone_models: links }, skipped: {}, releasedImeis: 0 };
 }
 
-async function hardClearPhoneModels(q: Queryable): Promise<ClearOperationResult> {
-  const inventory = await deleteAllRows(q, "inventory_items");
-  const orderItems = await deleteAllRows(q, "order_items");
-  const links = await countOf(q, "shipment_phone_models");
-  const phoneModels = await deleteAllRows(q, "phone_models");
+function hardClearPhoneModels(client: Database): ClearOperationResult {
+  const inventory = deleteAllRows(client, "inventory_items");
+  const orderItems = deleteAllRows(client, "order_items");
+  const links = countOf(client, "shipment_phone_models");
+  const phoneModels = deleteAllRows(client, "phone_models");
   return {
     cleared: {
       phone_models: phoneModels,
@@ -445,46 +448,46 @@ async function hardClearPhoneModels(q: Queryable): Promise<ClearOperationResult>
   };
 }
 
-async function hardClearInventory(q: Queryable): Promise<ClearOperationResult> {
-  const inventory = await deleteAllRows(q, "inventory_items");
+function hardClearInventory(client: Database): ClearOperationResult {
+  const inventory = deleteAllRows(client, "inventory_items");
   return { cleared: { inventory_items: inventory }, skipped: {}, releasedImeis: 0 };
 }
 
-async function hardClearCustomers(client: PoolClient): Promise<ClearOperationResult> {
-  const ordersResult = await hardClearOrders(client);
-  const customers = await deleteAllRows(client, "customers");
+function hardClearCustomers(client: Database): ClearOperationResult {
+  const ordersResult = hardClearOrders(client);
+  const customers = deleteAllRows(client, "customers");
   return mergeOperations([
     ordersResult,
     { cleared: { customers }, skipped: {}, releasedImeis: 0 },
   ]);
 }
 
-async function hardClearSuppliers(client: PoolClient): Promise<ClearOperationResult> {
-  const shipmentsResult = await hardClearShipments(client);
-  const suppliers = await deleteAllRows(client, "suppliers");
+function hardClearSuppliers(client: Database): ClearOperationResult {
+  const shipmentsResult = hardClearShipments(client);
+  const suppliers = deleteAllRows(client, "suppliers");
   return mergeOperations([
     shipmentsResult,
     { cleared: { suppliers }, skipped: {}, releasedImeis: 0 },
   ]);
 }
 
-async function wipeAllTestingData(client: PoolClient): Promise<ClearOperationResult> {
-  return withoutInvoiceTriggers(client, async () => {
+function wipeAllTestingData(client: Database): ClearOperationResult {
+  return withoutInvoiceTriggers(client, () => {
     const cleared: Record<string, number> = {};
-    cleared.invoices = await deleteAllRows(client, "invoices");
-    cleared.order_items = await deleteAllRows(client, "order_items");
-    cleared.inventory_items = await deleteAllRows(client, "inventory_items");
-    cleared.orders = await deleteAllRows(client, "orders");
-    cleared.shipment_phone_models = await deleteAllRows(client, "shipment_phone_models");
-    cleared.shipments = await deleteAllRows(client, "shipments");
-    cleared.phone_models = await deleteAllRows(client, "phone_models");
-    cleared.customers = await deleteAllRows(client, "customers");
-    cleared.suppliers = await deleteAllRows(client, "suppliers");
+    cleared.invoices = deleteAllRows(client, "invoices");
+    cleared.order_items = deleteAllRows(client, "order_items");
+    cleared.inventory_items = deleteAllRows(client, "inventory_items");
+    cleared.orders = deleteAllRows(client, "orders");
+    cleared.shipment_phone_models = deleteAllRows(client, "shipment_phone_models");
+    cleared.shipments = deleteAllRows(client, "shipments");
+    cleared.phone_models = deleteAllRows(client, "phone_models");
+    cleared.customers = deleteAllRows(client, "customers");
+    cleared.suppliers = deleteAllRows(client, "suppliers");
     return { cleared, skipped: {}, releasedImeis: 0 };
   });
 }
 
-async function runTableClear(client: PoolClient, table: string): Promise<ClearOperationResult> {
+function runTableClear(client: Database, table: string): ClearOperationResult {
   switch (table) {
     case "customers":
       return hardClearCustomers(client);
@@ -505,10 +508,7 @@ async function runTableClear(client: PoolClient, table: string): Promise<ClearOp
   }
 }
 
-async function runPresetClear(
-  client: PoolClient,
-  preset: PresetKey,
-): Promise<ClearOperationResult> {
+function runPresetClear(client: Database, preset: PresetKey): ClearOperationResult {
   switch (preset) {
     case "wipe_all":
       return wipeAllTestingData(client);
@@ -518,14 +518,14 @@ async function runPresetClear(
       return clearUnusedStockAndRecords(client);
     case "safe_reset":
       return mergeOperations([
-        await clearPackingQueueRows(client),
-        await clearUnusedStockAndRecords(client),
+        clearPackingQueueRows(client),
+        clearUnusedStockAndRecords(client),
       ]);
   }
 }
 
 databaseRouter.get("/admin/database/tables", async (_req, res) => {
-  res.json({ tables: await tableList() });
+  res.json({ tables: tableList() });
 });
 
 databaseRouter.get("/admin/database/tables/:table", async (req, res) => {
@@ -536,14 +536,10 @@ databaseRouter.get("/admin/database/tables/:table", async (req, res) => {
   }
 
   const quotedTable = quoteIdent(meta.name);
-  const colRes = await pool.query(
-    `SELECT column_name AS name, data_type AS type
-     FROM information_schema.columns
-     WHERE table_schema = 'public' AND table_name = $1
-     ORDER BY ordinal_position`,
-    [meta.name],
+  const colRows = queryRows<{ name: string; type: string }>(
+    `PRAGMA table_info(${quotedTable})`,
   );
-  const columns = (colRes.rows as Array<{ name: string; type: string }>).map((column) => ({
+  const columns = colRows.map((column) => ({
     name: column.name,
     type: column.type || "",
   }));
@@ -562,19 +558,18 @@ databaseRouter.get("/admin/database/tables/:table", async (req, res) => {
   const requestedDir = firstString(req.query.sortDir).toLowerCase();
   const sortDir = requestedDir === "asc" ? "asc" : "desc";
 
-  const total = await countOf(pool, meta.name);
+  const total = countOf(sqlite, meta.name);
   const orderParts = [`${quoteIdent(sortBy)} ${sortDir}`];
   if (sortBy !== "id" && columnNames.includes("id")) {
     orderParts.push(`${quoteIdent("id")} ${sortDir}`);
   }
 
-  const rowsRes = await pool.query(
+  const rows = queryRows(
     `SELECT * FROM ${quotedTable}
      ORDER BY ${orderParts.join(", ")}
-     LIMIT $1 OFFSET $2`,
+     LIMIT ? OFFSET ?`,
     [list.pageSize, (list.page - 1) * list.pageSize],
   );
-  const rows = rowsRes.rows as Array<Record<string, unknown>>;
 
   const items = rows.map((row) => {
     const output: Record<string, unknown> = {};
@@ -661,7 +656,7 @@ databaseRouter.post("/admin/database/clear", async (req, res) => {
 
   if (input.target === "table") {
     const tableName = input.table ?? "";
-    result = await runInTransaction((client) => runTableClear(client, tableName));
+    result = runInTransaction((client) => runTableClear(client, tableName));
     const changedTables = Object.entries(result.cleared)
       .filter(([, count]) => count > 0)
       .map(([table]) => table);
@@ -676,7 +671,7 @@ databaseRouter.post("/admin/database/clear", async (req, res) => {
   } else {
     const presetName = input.preset ?? "";
     const preset = presetName as PresetKey;
-    result = await runInTransaction((client) => runPresetClear(client, preset));
+    result = runInTransaction((client) => runPresetClear(client, preset));
     auditAction =
       preset === "safe_reset" || preset === "wipe_all"
         ? "database.reset"

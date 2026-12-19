@@ -1,5 +1,5 @@
 import express from "express";
-import { pool } from "../db/client";
+import { sqlite } from "../db/client";
 import { migrationCount } from "../db/migrations";
 import { sessionSecretSource } from "../auth/session";
 import { errorHandler } from "./errors";
@@ -27,13 +27,7 @@ import { auditLogsRouter } from "./routes/auditLogs";
  */
 function trustProxySetting(): boolean | number | string {
   const raw = process.env.TRUST_PROXY;
-  if (!raw) {
-    // On Vercel the function sits behind the platform proxy; trust exactly one
-    // hop so req.ip reflects the client (needed for per-IP login rate limiting)
-    // and req.secure honors x-forwarded-proto. Local dev trusts nothing.
-    if (process.env.VERCEL) return 1;
-    return false;
-  }
+  if (!raw) return false;
 
   if (raw === "true") return true;
   if (raw === "false") return false;
@@ -56,7 +50,7 @@ export function createApiApp() {
   app.get("/health", async (req, res) => {
     let ok = true;
     try {
-      await pool.query("select 1");
+      sqlite.prepare("select 1").get();
     } catch (error) {
       ok = false;
       console.error("[api] health check failed:", error);
@@ -71,7 +65,7 @@ export function createApiApp() {
 
     res.status(ok ? 200 : 500).json({
       ok,
-      database: "supabase-postgres",
+      database: "sqlite",
       migrations: migrationCount(),
       sessionSecret: sessionSecretSource(),
     });

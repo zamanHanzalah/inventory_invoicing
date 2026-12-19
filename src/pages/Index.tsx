@@ -210,7 +210,7 @@ export default function Index() {
         title={canManage ? "Stock, orders and invoices" : "My warehouse workspace"}
         description={
           canManage
-            ? "Three steps from pallet to invoice: receive the shipment, scan the IMEIs into each order and price the phones, then invoice it. Everything is stored in Supabase Postgres."
+            ? "Three steps from pallet to invoice: receive the shipment, scan the IMEIs into each order and price the phones, then invoice it. Everything is stored locally in SQLite."
             : "Receive stock into active shipments, scan all IMEIs for each draft order, and search the current inventory."
         }
       />

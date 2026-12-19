@@ -142,5 +142,5 @@ test("manager cannot escalate privileges, health leaks nothing, CSRF and login r
   await signIn(page, E2E_ADMIN.username, E2E_ADMIN.password);
   const adminHealth = await page.request.get("/api/health");
   const adminHealthJson = (await adminHealth.json()) as Record<string, unknown>;
-  expect(adminHealthJson.database).toBe("supabase-postgres");
+  expect(adminHealthJson.database).toBe("sqlite");
 });

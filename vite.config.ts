@@ -13,9 +13,6 @@ export default defineConfig(({ mode }) => {
   if (env.SESSION_SECRET) {
     process.env.SESSION_SECRET = env.SESSION_SECRET;
   }
-  if (env.DATABASE_URL) {
-    process.env.DATABASE_URL = env.DATABASE_URL;
-  }
 
   return {
     server: {

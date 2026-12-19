@@ -1,9 +1,9 @@
 import { like } from "drizzle-orm";
-import type { NodePgDatabase } from "drizzle-orm/node-postgres";
+import type { BetterSQLite3Database } from "drizzle-orm/better-sqlite3";
 import * as schema from "./schema";
 import { invoices } from "./schema";
 
-type DbLike = Pick<NodePgDatabase<typeof schema>, "select">;
+type DbLike = Pick<BetterSQLite3Database<typeof schema>, "select">;
 
 /** Next sequential immutable invoice number for the day: INV-YYYYMMDD-NNN. */
 export async function nextInvoiceNumber(

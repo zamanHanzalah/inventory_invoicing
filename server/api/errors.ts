@@ -78,44 +78,37 @@ export function parseId(raw: string, label = "id"): number {
   return value;
 }
 
-/** Turns Postgres constraint violations into the same friendly messages the UI shows. */
-export function translatePostgresError(error: unknown): AppError | null {
+/** Turns SQLite constraint violations into the same friendly messages the UI shows. */
+export function translateSqliteError(error: unknown): AppError | null {
   if (!error || typeof error !== "object") return null;
   const code = String((error as { code?: unknown }).code ?? "");
   const message = String((error as { message?: unknown }).message ?? "");
-  const constraint = String((error as { constraint?: unknown }).constraint ?? "");
-  const detail = String((error as { detail?: unknown }).detail ?? "");
 
-  // Trigger-raised errors (RAISE EXCEPTION in our plpgsql trigger functions).
-  if (message.includes("audit_logs is append-only")) {
-    return forbidden("Audit log entries cannot be modified or deleted.");
-  }
-  if (message.includes("invoices are immutable")) {
-    return forbidden("Invoices cannot be modified or deleted once generated.");
-  }
+  if (!code.startsWith("SQLITE_CONSTRAINT")) return null;
 
-  // 23505 unique violation — check constraint name, then the detail/message.
-  if (code === "23505") {
-    const where = `${constraint} ${detail}`;
-    if (where.includes("inventory_items_imei_key") || where.includes("imei")) {
+  if (code === "SQLITE_CONSTRAINT_UNIQUE" || code === "SQLITE_CONSTRAINT_PRIMARYKEY") {
+    if (message.includes("inventory_items.imei")) {
       return conflict(MESSAGES.imeiDuplicate, "IMEI_DUPLICATE", "imei");
     }
-    if (where.includes("orders_order_number_key") || where.includes("order_number")) {
+    if (message.includes("orders.order_number")) {
       return conflict(MESSAGES.orderNumberTaken, "ORDER_NUMBER_TAKEN", "orderNumber");
     }
-    if (where.includes("order_items_order_model_unique")) {
-      return conflict("This model is already on the order.", "ORDER_ITEM_DUPLICATE");
+    if (message.includes("order_items.order_id")) {
+      return conflict(
+        "This model is already on the order.",
+        "ORDER_ITEM_DUPLICATE",
+      );
     }
-    if (where.includes("users_username_key") || where.includes("username")) {
+    if (message.includes("users.username")) {
       return conflict("That username is already taken.", "USERNAME_TAKEN", "username");
     }
-    if (where.includes("invoices_invoice_number_key") || where.includes("invoice_number")) {
+    if (message.includes("invoices.invoice_number")) {
       return conflict("Invoice number is already in use.", "INVOICE_NUMBER_TAKEN");
     }
-    if (where.includes("invoices_order_id_key")) {
+    if (message.includes("invoices.order_id")) {
       return conflict("This order already has an invoice.", "ORDER_ALREADY_INVOICED");
     }
-    if (where.includes("phone_models_model_name_unique")) {
+    if (message.includes("phone_models.model_name")) {
       return conflict(
         "That phone type already exists in the catalogue.",
         "PHONE_TYPE_EXISTS",
@@ -125,93 +118,98 @@ export function translatePostgresError(error: unknown): AppError | null {
     return conflict("This record already exists.", "UNIQUE_VIOLATION");
   }
 
-  // 23514 check constraint violation — constraint name identifies the rule.
-  if (code === "23514" || constraint) {
-    if (constraint === "inventory_items_imei_format") {
+  if (code === "SQLITE_CONSTRAINT_CHECK") {
+    if (message.includes("inventory_items_imei_format")) {
       return badRequest(MESSAGES.imeiFormat, "imei");
     }
-    if (constraint === "order_items_price_range") {
+    if (message.includes("order_items_price_range")) {
       return badRequest("Unit price must be greater than 0 and at most 10,000.", "unitPrice");
     }
-    if (constraint === "phone_models_name_length") {
+    if (message.includes("phone_models_name_length")) {
       return badRequest(
         "Model name is required and must be 100 characters or fewer.",
         "modelName",
       );
     }
-    if (constraint === "order_items_quantity_positive") {
+    if (message.includes("order_items_quantity_positive")) {
       return badRequest("Quantity must be greater than 0.", "quantity");
     }
-    if (constraint === "shipments_date_format") {
+    if (message.includes("shipments_date_format")) {
       return badRequest("Shipment date must be a valid date.", "shipmentDate");
     }
-    if (constraint === "orders_status_valid") {
+    if (message.includes("orders_status_valid")) {
       return badRequest("Invalid order status.", "status");
     }
-    if (constraint === "orders_number_not_empty") {
+    if (message.includes("orders_number_not_empty")) {
       return badRequest("Order number is required.", "orderNumber");
     }
     if (
-      constraint === "customers_name_not_empty" ||
-      constraint === "suppliers_name_not_empty"
+      message.includes("customers_name_not_empty") ||
+      message.includes("suppliers_name_not_empty")
     ) {
       return badRequest("Name is required.", "name");
     }
     if (
-      constraint === "customers_email_format" ||
-      constraint === "suppliers_email_format"
+      message.includes("customers_email_format") ||
+      message.includes("suppliers_email_format")
     ) {
       return badRequest("Enter a valid email address.", "email");
     }
-    if (constraint === "users_role_valid") {
+    if (message.includes("users_role_valid")) {
       return badRequest("Select a valid role.", "role");
     }
-    if (constraint === "users_username_not_empty") {
+    if (message.includes("users_username_not_empty")) {
       return badRequest("Username is required.", "username");
     }
-    if (constraint === "users_password_not_empty") {
+    if (message.includes("users_password_not_empty")) {
       return badRequest("Password is required.", "password");
     }
-    if (constraint === "invoices_number_not_empty") {
+    if (message.includes("invoices_number_not_empty")) {
       return badRequest("Invoice number is required.", "invoiceNumber");
     }
-    if (constraint === "invoices_units_positive") {
+    if (message.includes("invoices_units_positive")) {
       return badRequest("An invoice needs at least one unit.", "items");
     }
-    if (constraint === "invoices_total_non_negative") {
+    if (message.includes("invoices_total_non_negative")) {
       return badRequest("Invoice total cannot be negative.", "grandTotal");
     }
-    if (constraint === "audit_logs_action_not_empty") {
+    if (message.includes("audit_logs_action_not_empty")) {
       return badRequest("Audit action is required.", "action");
     }
     if (
-      constraint === "inventory_items_status_consistency" ||
-      constraint === "inventory_items_status_valid"
+      message.includes("inventory_items_status_consistency") ||
+      message.includes("inventory_items_status_valid")
     ) {
       return conflict(
         "That IMEI's stock status is inconsistent and the change was rejected.",
         "INVENTORY_STATE",
       );
     }
-    if (code === "23514") {
-      return badRequest("The database rejected that value.", "constraint");
-    }
+    return badRequest("The database rejected that value.", "constraint");
   }
 
-  // 23503 foreign key violation.
-  if (code === "23503") {
+  if (code === "SQLITE_CONSTRAINT_FOREIGNKEY") {
     return badRequest(
       "A referenced record does not exist (or is still in use).",
       "foreignKey",
     );
   }
 
-  // 23502 not-null violation.
-  if (code === "23502") {
+  if (code === "SQLITE_CONSTRAINT_TRIGGER") {
+    if (message.includes("audit_logs is append-only")) {
+      return forbidden("Audit log entries cannot be modified or deleted.");
+    }
+    if (message.includes("invoices are immutable")) {
+      return forbidden("Invoices cannot be modified or deleted once generated.");
+    }
+    return badRequest("The database rejected that change.", "constraint");
+  }
+
+  if (code === "SQLITE_CONSTRAINT_NOTNULL") {
     return badRequest("A required value is missing.", "required");
   }
 
-  return null;
+  return badRequest("The database rejected that change.", "constraint");
 }
 
 export function errorHandler(
@@ -234,7 +232,7 @@ export function errorHandler(
       fields,
     );
   } else {
-    const translated = translatePostgresError(error);
+    const translated = translateSqliteError(error);
     if (translated) {
       appError = translated;
     } else {

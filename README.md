@@ -1,6 +1,6 @@
 # Ledger — Phone Inventory & Invoicing
 
-An inventory, invoicing and access-controlled operations system for phone wholesalers. Built with React + Vite, an Express API mounted inside the Vite dev server, and **Supabase Postgres via Drizzle ORM + `pg`**.
+An inventory, invoicing and access-controlled operations system for phone wholesalers. Built with React + Vite, an Express API mounted inside the Vite dev server, and **SQLite via Drizzle ORM + better-sqlite3**.
 
 ```
 Shipment (active → completed) → Phone models → IMEI intake → Manager plans order items → Packing (scan exact requested IMEIs) → Manager invoices (summary + IMEI manifest)
@@ -13,29 +13,17 @@ npm install
 npm run dev        # http://localhost:8080 — UI + API in one process
 ```
 
-- Data lives in **Supabase Postgres** — set `DATABASE_URL` in `.env` (git-ignored).
+- Data lives in **`./database.sqlite`** (git-ignored; created on first run).
 - On first run the schema is created and seeded with demo data (1 supplier, 1 customer, 1 shipment, 3 phone models, 12 IMEIs and one draft order) and an admin account with a **random one-time password** printed once to the server console. The UI shows a banner until the password is changed.
 - **`SESSION_SECRET`** signs the session cookie. Put it in `.env` (git-ignored; see `.env` in the project root). Without it the server falls back to a random per-process secret and reports `ephemeral` on the Settings screen.
 
-> The API is mounted by a Vite plugin (`server/api/plugin.ts`) and is only available through the dev server. `vite build` produces the static UI bundle, not a standalone server.
->
-> **Deploying to Vercel:** `api/index.ts` is a serverless entrypoint that runs the same Express app for every `/api/*` request, and `vercel.json` routes `/api/:path*` to it before the SPA catch-all (so the static `index.html` never answers an API call with `405`). Set these environment variables in the Vercel project:
->
-> - `DATABASE_URL` — the Supabase Postgres connection string (the shared pooler host is rewritten to the transaction pooler on port 6543 on Vercel; `SUPABASE_REGION` overrides the region).
-> - `SESSION_SECRET` — ≥16 random chars, so sessions survive cold starts.
-> - `APP_ORIGIN` — the production URL (e.g. `https://your-app.vercel.app`), comma-separated if there are several. When unset the CSRF guard falls back to the request's own host.
->
-> A `500` from `/api/*` on Vercel means the serverless function could not bootstrap (almost always a missing/unreachable `DATABASE_URL`): open the deployment's **Runtime Logs** in Vercel and look for the `[api] serverless bootstrap failed:` line, which prints the underlying error and whether `DATABASE_URL`, `SESSION_SECRET` and `APP_ORIGIN` were visible to the function. Cold-start migrations are serialised with a Postgres advisory lock and retried on transient lock/connection errors, so several instances booting at once cannot deadlock.
->
-> The serverless entrypoint imports the Express app and database client **lazily inside the handler's try/catch** (and `normalizeDatabaseUrl` no longer throws on a password-less URL), so a malformed configuration returns a JSON `INTERNAL_ERROR` response with a `detail` field instead of crashing the function at module load (Vercel's bare `FUNCTION_INVOCATION_FAILED`). The value of `DATABASE_URL` must be a full URL with a password — `postgresql://user:password@host:5432/postgres` — copy it from `.env` verbatim.
->
-> `./database.sqlite` (plus `-wal`/`-shm`) is the pre-migration SQLite backup, kept on disk but no longer read by the app.
+> The API is mounted by a Vite plugin (`server/api/plugin.ts`) and is only available through the dev server. `vite build` produces the static UI bundle, not a standalone server. The app is local-first — there is no hosted/serverless deployment (SQLite needs a writable local file).
 
 ### Scripts
 
 | Script | What it does |
 |---|---|
-| `npm run dev` | Starts the Vite dev server with the `/api` Express routes and Postgres attached |
+| `npm run dev` | Starts the Vite dev server with the `/api` Express routes and SQLite attached |
 | `npm run db:generate` | `drizzle-kit generate` — writes a new SQL migration if `server/db/schema.ts` changed |
 | `npm run build` | Production build of the UI |
 | `npm run lint` | ESLint |
@@ -73,7 +61,7 @@ Schema: `server/db/schema.ts` · Migrations: `drizzle/` · Config: `drizzle.conf
 | `invoices` | Immutable invoice record per order: sequential `INV-YYYYMMDD-NNN` number, units, grand total |
 | `audit_logs` | Append-only audit trail with user, action, entity and JSON details |
 
-**Constraints (enforced in Postgres, mirrored by the API and the forms):**
+**Constraints (enforced in SQLite, mirrored by the API and the forms):**
 
 - `customers` / `suppliers`: non-empty name; optional email must look like an address
 - `shipments`: valid date; supplier FK; `status IN ('active','completed')` (defaults to `active`)
@@ -89,7 +77,7 @@ Schema: `server/db/schema.ts` · Migrations: `drizzle/` · Config: `drizzle.conf
 
 ### Migrations
 
-The Postgres schema is applied automatically on every dev-server boot (`server/db/migrations.ts`): one idempotent DDL payload that creates the tables, check constraints, indexes, the `invoices_immutable()` / `audit_logs_append_only()` trigger functions and their triggers, and enables RLS on every table. Replaying it is safe. A schema change means editing both `server/db/schema.ts` and that DDL; `npm run db:generate` (`drizzle-kit generate`, Postgres dialect) can still produce a SQL diff if you want one.
+The SQLite schema is applied automatically on every dev-server boot (`server/db/migrations.ts`): one idempotent DDL payload (`CREATE TABLE IF NOT EXISTS` / `CREATE INDEX IF NOT EXISTS` / `CREATE TRIGGER IF NOT EXISTS`) that creates the tables, check constraints, indexes and the `invoices_no_update` / `invoices_no_delete` / `audit_logs_no_update` / `audit_logs_no_delete` triggers. Replaying it is safe against an existing `database.sqlite`. A schema change means editing both `server/db/schema.ts` and that DDL; `npm run db:generate` (`drizzle-kit generate`, SQLite dialect) can still produce a SQL diff if you want one.
 
 ## Workflow rules
 
@@ -193,8 +181,8 @@ Errors are uniform: `{ "error": { "code", "message", "field"?, "fields"? } }`. V
 ## Project layout
 
 ```
-drizzle/                 SQL migrations + snapshots (0001 is data-preserving hand-authored)
-server/db/migrations.ts  applied idempotent Postgres DDL + triggers (runs on every boot)
+drizzle/                 drizzle-kit output dir (SQLite SQL diffs if generated)
+server/db/migrations.ts  applied idempotent SQLite DDL + triggers (runs on every boot)
 e2e-tests/               Playwright specs (critical journey, RBAC, shipment lifecycle, navigation)
 server/
   auth/                  bcrypt passwords, signed session cookies
@@ -210,4 +198,4 @@ src/
 
 ## Resetting the data
 
-Admins can clear operational data safely from the **Database** page (typed `CLEAR DATA` confirmation) — users, invoices and audit logs are always preserved. The database tables live in Supabase Postgres; the schema is re-applied (idempotent) on every boot, and demo data plus a fresh admin with a one-time password are seeded when the tables are empty.
+Admins can clear operational data safely from the **Database** page (typed `CLEAR DATA` confirmation) — users, invoices and audit logs are always preserved. To start from a completely blank database, stop the dev server, delete `database.sqlite` (plus any `-wal` / `-shm` files next to it), and start again: the schema is re-created and demo data plus a fresh admin with a one-time password are seeded automatically.

@@ -88,7 +88,7 @@ shipmentsRouter.get("/shipments", async (req, res) => {
         : [
             shipments.notes,
             shipments.shipmentDate,
-            sql`('SHP-' || lpad(${shipments.id}::text, 4, '0'))`,
+            sql`('SHP-' || printf('%04d', ${shipments.id}))`,
           ],
     ),
     isManager && supplierId ? eq(shipments.supplierId, supplierId) : undefined,

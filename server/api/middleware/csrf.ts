@@ -14,12 +14,11 @@ function originHost(value: string): string | null {
 /**
  * Configured origins the app is allowed to be called from. Derived from
  * APP_ORIGIN (a comma-separated list, e.g. "https://ledger.example.com"), so
- * the guard never has to trust the request's own Host / X-Forwarded-Host
- * headers — both of which are attacker-controllable behind many proxies.
+ * the guard never has to trust the request's own Host header — which is
+ * attacker-controllable behind many proxies.
  *
- * When APP_ORIGIN is not configured we fall back to the request's own host
- * (Host, plus `x-forwarded-host` which Vercel's edge sets to the browser-facing
- * host). That fallback is only used to compare the *origin* of the request
+ * When APP_ORIGIN is not configured we fall back to the request's own Host
+ * header. That fallback is only used to compare the *origin* of the request
  * against where it was addressed.
  */
 function allowedOriginHosts(req: Request): string[] {
@@ -36,25 +35,10 @@ function allowedOriginHosts(req: Request): string[] {
   return requestOwnHosts(req);
 }
 
-/**
- * Vercel terminates TLS and proxies the request to the function, so the
- * browser's Host may arrive in `x-forwarded-host` rather than `host`. Both are
- * set by Vercel itself (never client-controlled at the edge), so we accept
- * either as the request's own host for the same-origin comparison — but only
- * when APP_ORIGIN isn't configured. Previews get a new `*.vercel.app` host per
- * deployment, which would otherwise fail the Host-only fallback.
- */
 function requestOwnHosts(req: Request): string[] {
   const hosts: string[] = [];
   const host = req.headers.host;
   if (typeof host === "string" && host) hosts.push(host.toLowerCase());
-  const forwarded = req.headers["x-forwarded-host"];
-  const forwardedValue = Array.isArray(forwarded) ? forwarded[0] : forwarded;
-  if (typeof forwardedValue === "string" && forwardedValue) {
-    // x-forwarded-host can be a comma-separated chain; the first is the client-facing host.
-    const first = forwardedValue.split(",")[0].trim().toLowerCase();
-    if (first) hosts.push(first);
-  }
   return hosts;
 }
 
