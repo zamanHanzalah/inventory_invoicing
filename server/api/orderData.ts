@@ -209,8 +209,9 @@ export async function buildInvoicePayload(orderId: number) {
     );
   }
 
+  const invoiceLines: Array<{ quantity: number; unitPrice: number }> = detail.lines;
   const sumOfLineTotals = round2(
-    detail.lines.reduce((sum, line) => sum + round2(line.quantity * line.unitPrice), 0),
+    invoiceLines.reduce((sum, line) => sum + round2(line.quantity * line.unitPrice), 0),
   );
 
   if (detail.missingPrices > 0) {

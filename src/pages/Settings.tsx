@@ -152,7 +152,7 @@ export default function Settings() {
                 <dd className="font-mono tabular-nums">{health.migrations ?? "—"}</dd>
               </div>
               <div className="flex items-center justify-between gap-4">
-                <dt className="text-muted-foreground">Database file</dt>
+                <dt className="text-muted-foreground">Database</dt>
                 <dd
                   className="max-w-[60%] truncate font-mono text-[13px]"
                   title={health.database}

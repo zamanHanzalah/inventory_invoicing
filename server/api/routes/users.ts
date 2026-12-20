@@ -136,22 +136,21 @@ usersRouter.post("/users", async (req, res) => {
   }
 
   const now = new Date().toISOString();
-  const created = (
-    await db
-      .insert(users)
-      .values({
-          username,
-          passwordHash: hashPassword(input.password),
-          role: input.role,
-          isActive: true,
-          // The password was picked by whoever created the account — the new
-          // user must choose their own before using the app.
-          mustChangePassword: true,
-          createdAt: now,
-          updatedAt: now,
-        })
-      .returning()
-  )[0];
+  const [{ id: createdId }] = await db
+    .insert(users)
+    .values({
+      username,
+      passwordHash: hashPassword(input.password),
+      role: input.role,
+      isActive: true,
+      // The password was picked by whoever created the account — the new
+      // user must choose their own before using the app.
+      mustChangePassword: true,
+      createdAt: now,
+      updatedAt: now,
+    })
+    .$returningId();
+  const created = (await db.select().from(users).where(eq(users.id, createdId)))[0];
 
   void logAudit({
     userId: actor.id,
@@ -203,13 +202,11 @@ usersRouter.patch("/users/:id", async (req, res) => {
     }
   }
 
-  const updated = (
-    await db
-      .update(users)
-      .set({ role: nextRole, isActive: nextActive, updatedAt: new Date().toISOString() })
-      .where(eq(users.id, id))
-      .returning()
-  )[0];
+  await db
+    .update(users)
+    .set({ role: nextRole, isActive: nextActive, updatedAt: new Date().toISOString() })
+    .where(eq(users.id, id));
+  const updated = (await db.select().from(users).where(eq(users.id, id)))[0];
 
   if (nextRole !== target.role) {
     void logAudit({

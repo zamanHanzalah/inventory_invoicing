@@ -179,17 +179,16 @@ ordersRouter.post("/orders", async (req, res) => {
     throw badRequest("Select an existing customer.", "customerId");
   }
 
-  const created = (
-    await db
-      .insert(orders)
-      .values({
-        orderNumber: input.orderNumber,
-        customerId: customer.id,
-        createdAt: new Date().toISOString(),
-        status: "draft",
-      })
-      .returning()
-  )[0];
+  const [{ id: createdId }] = await db
+    .insert(orders)
+    .values({
+      orderNumber: input.orderNumber,
+      customerId: customer.id,
+      createdAt: new Date().toISOString(),
+      status: "draft",
+    })
+    .$returningId();
+  const created = (await db.select().from(orders).where(eq(orders.id, createdId)))[0];
 
   void logAudit({
     userId: actor.id,
@@ -276,20 +275,19 @@ ordersRouter.delete("/orders/:id", async (req, res) => {
   }
 
   let releasedUnits = 0;
-  db.transaction((tx) => {
-    const assignedRows = tx
+  await db.transaction(async (tx) => {
+    const assignedRows = await tx
       .select({ count: sql<number>`count(*)` })
       .from(inventoryItems)
-      .where(eq(inventoryItems.orderId, id))
-      .get();
-    releasedUnits = Number(assignedRows?.count ?? 0);
+      .where(eq(inventoryItems.orderId, id));
+    releasedUnits = Number(assignedRows[0]?.count ?? 0);
 
-    tx.update(inventoryItems)
+    await tx
+      .update(inventoryItems)
       .set({ status: "in_stock", soldAt: null, orderId: null })
-      .where(eq(inventoryItems.orderId, id))
-      .run();
-    tx.delete(orderItems).where(eq(orderItems.orderId, id)).run();
-    tx.delete(orders).where(eq(orders.id, id)).run();
+      .where(eq(inventoryItems.orderId, id));
+    await tx.delete(orderItems).where(eq(orderItems.orderId, id));
+    await tx.delete(orders).where(eq(orders.id, id));
   });
 
   void logAudit({
@@ -362,18 +360,16 @@ ordersRouter.post("/orders/:id/items", async (req, res) => {
       .where(eq(orderItems.id, existing.id));
     itemId = existing.id;
   } else {
-    const created = (
-      await db
-        .insert(orderItems)
-        .values({
-          orderId,
-          phoneModelId: model.id,
-          quantity: scannedCount,
-          unitPrice: input.unitPrice,
-        })
-        .returning()
-    )[0];
-    itemId = created.id;
+    const [{ id: createdItemId }] = await db
+      .insert(orderItems)
+      .values({
+        orderId,
+        phoneModelId: model.id,
+        quantity: scannedCount,
+        unitPrice: input.unitPrice,
+      })
+      .$returningId();
+    itemId = createdItemId;
   }
 
   void logAudit({

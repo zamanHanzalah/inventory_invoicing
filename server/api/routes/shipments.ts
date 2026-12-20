@@ -88,7 +88,7 @@ shipmentsRouter.get("/shipments", async (req, res) => {
         : [
             shipments.notes,
             shipments.shipmentDate,
-            sql`('SHP-' || printf('%04d', ${shipments.id}))`,
+            sql`CONCAT('SHP-', LPAD(${shipments.id}, 4, '0'))`,
           ],
     ),
     isManager && supplierId ? eq(shipments.supplierId, supplierId) : undefined,
@@ -159,17 +159,16 @@ shipmentsRouter.post("/shipments", requireManager, async (req, res) => {
     throw badRequest("Select an existing supplier.", "supplierId");
   }
 
-  const created = (
-    await db
-      .insert(shipments)
-      .values({
-        shipmentDate: input.shipmentDate,
-        supplierId: supplier.id,
-        notes,
-        status: "active",
-      })
-      .returning()
-  )[0];
+  const [{ id: createdId }] = await db
+    .insert(shipments)
+    .values({
+      shipmentDate: input.shipmentDate,
+      supplierId: supplier.id,
+      notes,
+      status: "active",
+    })
+    .$returningId();
+  const created = (await db.select().from(shipments).where(eq(shipments.id, createdId)))[0];
 
   void logAudit({
     userId: actor.id,
@@ -374,20 +373,16 @@ shipmentsRouter.delete("/shipments/:id", requireManager, async (req, res) => {
 
   let removedImeis = 0;
   let removedModels = 0;
-  db.transaction((tx) => {
-    const removed = tx
+  await db.transaction(async (tx) => {
+    const [imeiResult] = await tx
       .delete(inventoryItems)
-      .where(eq(inventoryItems.shipmentId, id))
-      .returning({ id: inventoryItems.id })
-      .all();
-    removedImeis = removed.length;
-    const links = tx
+      .where(eq(inventoryItems.shipmentId, id));
+    removedImeis = Number(imeiResult.affectedRows ?? 0);
+    const [linkResult] = await tx
       .delete(shipmentPhoneModels)
-      .where(eq(shipmentPhoneModels.shipmentId, id))
-      .returning({ id: shipmentPhoneModels.id })
-      .all();
-    removedModels = links.length;
-    tx.delete(shipments).where(eq(shipments.id, id)).run();
+      .where(eq(shipmentPhoneModels.shipmentId, id));
+    removedModels = Number(linkResult.affectedRows ?? 0);
+    await tx.delete(shipments).where(eq(shipments.id, id));
   });
 
   void logAudit({

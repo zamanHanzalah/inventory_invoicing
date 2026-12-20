@@ -12,17 +12,12 @@ dist
 dist-ssr
 *.local
 
-# Pre-migration SQLite database backup (the app now uses Supabase Postgres)
-database.sqlite
-database.sqlite-wal
-database.sqlite-shm
+# Production server bundle (built by scripts/build-server.mjs from server/index.ts)
+/server.js
 
-# Local environment secrets (session signing key)
+# Local environment secrets (DB credentials, session signing key, APP_ORIGIN)
 .env
-# Gitignored copy of DATABASE_URL for the Dyad test sandbox (which skips dotfiles)
-database.env
-# Marker: one-off SQLite → Postgres data copy has run
-.sqlite-copied
+.env.example
 
 # Editor directories and files
 .vscode/*
@@ -44,7 +39,5 @@ database.env
 
 # Playwright test artifacts
 /e2e-tests/fixtures/dyad/preview-dns.cjs
-
-# Playwright test artifacts
 /e2e-tests/fixtures/dyad/
 /e2e-tests/tsconfig.json

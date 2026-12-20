@@ -64,12 +64,11 @@ suppliersRouter.post("/suppliers", async (req, res) => {
   const data = normalizePartyInput(input);
   const now = new Date().toISOString();
 
-  const created = (
-    await db
-      .insert(suppliers)
-      .values({ ...data, createdAt: now, updatedAt: now })
-      .returning()
-  )[0];
+  const [{ id: createdId }] = await db
+    .insert(suppliers)
+    .values({ ...data, createdAt: now, updatedAt: now })
+    .$returningId();
+  const created = (await db.select().from(suppliers).where(eq(suppliers.id, createdId)))[0];
 
   void logAudit({
     userId: actor.id,
@@ -89,13 +88,11 @@ suppliersRouter.patch("/suppliers/:id", async (req, res) => {
 
   const input = parseBody(supplierInputSchema, req.body);
   const data = normalizePartyInput(input);
-  const updated = (
-    await db
-      .update(suppliers)
-      .set({ ...data, updatedAt: new Date().toISOString() })
-      .where(eq(suppliers.id, id))
-      .returning()
-  )[0];
+  await db
+    .update(suppliers)
+    .set({ ...data, updatedAt: new Date().toISOString() })
+    .where(eq(suppliers.id, id));
+  const updated = (await db.select().from(suppliers).where(eq(suppliers.id, id)))[0];
 
   void logAudit({
     userId: actor.id,

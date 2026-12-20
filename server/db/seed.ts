@@ -1,9 +1,6 @@
 import crypto from "node:crypto";
-import type { BetterSQLite3Database } from "drizzle-orm/better-sqlite3";
 import { and, eq, sql } from "drizzle-orm";
-import * as schema from "./schema";
 import {
-  auditLogs,
   customers,
   inventoryItems,
   invoices,
@@ -14,11 +11,10 @@ import {
   shipments,
   suppliers,
   users,
+  type LedgerDatabase,
 } from "./schema";
 import { hashPassword } from "../auth/passwords";
 import { nextInvoiceNumber } from "./invoiceNumber";
-
-type Db = BetterSQLite3Database<typeof schema>;
 
 function localIsoDate(date: Date): string {
   const y = date.getFullYear();
@@ -42,7 +38,7 @@ function imeiSeries(prefix: string, start: number, count: number): string[] {
  * stored bcrypt-hashed. The account is flagged `must_change_password`, so the
  * printed password cannot be used for anything except setting a new one.
  */
-export async function seedAdminUser(db: Db): Promise<void> {
+export async function seedAdminUser(db: LedgerDatabase): Promise<void> {
   const existing = await db.select({ count: sql<number>`count(*)` }).from(users);
   if (existing[0] && Number(existing[0].count) > 0) return;
 
@@ -66,97 +62,10 @@ export async function seedAdminUser(db: Db): Promise<void> {
 }
 
 /**
- * Backfills `inventory_items.shipment_id` for rows created before the column
- * existed. Idempotent.
- */
-export async function backfillInventoryShipmentIds(db: Db): Promise<void> {
-  const linkedTo = async (phoneModelId: number): Promise<number[]> => {
-    const rows = await db
-      .select({ shipmentId: shipmentPhoneModels.shipmentId })
-      .from(shipmentPhoneModels)
-      .where(eq(shipmentPhoneModels.phoneModelId, phoneModelId));
-    return rows.map((row) => row.shipmentId);
-  };
-
-  // IMEI -> shipmentId from the intake audit trail (authoritative).
-  const imeiShipment = new Map<string, number>();
-  const intakeRows = await db
-    .select({ details: auditLogs.details })
-    .from(auditLogs)
-    .where(eq(auditLogs.action, "inventory.intake"));
-  for (const row of intakeRows) {
-    if (!row.details) continue;
-    let parsed: unknown;
-    try {
-      parsed = JSON.parse(row.details);
-    } catch {
-      continue;
-    }
-    const details = parsed as { shipmentId?: unknown; imeis?: unknown };
-    const shipmentId = Number(details.shipmentId);
-    if (!Number.isInteger(shipmentId) || shipmentId <= 0) continue;
-    if (!Array.isArray(details.imeis)) continue;
-    for (const raw of details.imeis) {
-      if (typeof raw === "string") imeiShipment.set(raw, shipmentId);
-    }
-  }
-
-  const unassigned = await db
-    .select({
-      id: inventoryItems.id,
-      imei: inventoryItems.imei,
-      phoneModelId: inventoryItems.phoneModelId,
-    })
-    .from(inventoryItems)
-    .where(sql`${inventoryItems.shipmentId} IS NULL`);
-
-  if (unassigned.length === 0) return;
-
-  // Resolve every lookup before the synchronous transaction callback.
-  const resolved = [];
-  let unresolved = 0;
-  for (const row of unassigned) {
-    const fromAudit = imeiShipment.get(row.imei);
-    let shipmentId = fromAudit ?? null;
-
-    if (shipmentId === null) {
-      const shipmentIds = await linkedTo(row.phoneModelId);
-      if (shipmentIds.length === 1) shipmentId = shipmentIds[0];
-    }
-
-    if (shipmentId === null) {
-      unresolved += 1;
-      continue;
-    }
-    resolved.push({ id: row.id, shipmentId });
-  }
-
-  let attributed = 0;
-  db.transaction((tx) => {
-    for (const row of resolved) {
-      tx.update(inventoryItems)
-        .set({ shipmentId: row.shipmentId })
-        .where(eq(inventoryItems.id, row.id))
-        .run();
-      attributed += 1;
-    }
-  });
-
-  if (attributed > 0) {
-    console.log(`[db] attributed ${attributed} IMEIs to their shipment`);
-  }
-  if (unresolved > 0) {
-    console.warn(
-      `[db] ${unresolved} IMEIs still have no shipment id (shared phone type, no intake record).`,
-    );
-  }
-}
-
-/**
  * Orders that were invoiced before the invoices table existed get their
  * immutable invoice record created on boot (idempotent).
  */
-export async function ensureMissingInvoices(db: Db): Promise<void> {
+export async function ensureMissingInvoices(db: LedgerDatabase): Promise<void> {
   const invoicedOrders = await db
     .select({ id: orders.id, createdAt: orders.createdAt })
     .from(orders)
@@ -182,7 +91,7 @@ export async function ensureMissingInvoices(db: Db): Promise<void> {
 
     await db.insert(invoices).values({
       orderId: order.id,
-      invoiceNumber: nextInvoiceNumber(db, date),
+      invoiceNumber: await nextInvoiceNumber(db, date),
       totalUnits,
       grandTotal,
       createdAt: new Date().toISOString(),
@@ -196,7 +105,7 @@ export async function ensureMissingInvoices(db: Db): Promise<void> {
 /**
  * Deterministic demo data, inserted only when the database has no shipments yet.
  */
-export async function seedIfEmpty(db: Db): Promise<void> {
+export async function seedIfEmpty(db: LedgerDatabase): Promise<void> {
   const existing = await db.select({ count: sql<number>`count(*)` }).from(shipments);
   if (existing[0] && Number(existing[0].count) > 0) return;
 
@@ -222,8 +131,8 @@ export async function seedIfEmpty(db: Db): Promise<void> {
     },
   ];
 
-  db.transaction((tx) => {
-    const supplier = tx
+  await db.transaction(async (tx) => {
+    const [{ id: supplierId }] = await tx
       .insert(suppliers)
       .values({
         name: "Shenzhen Ridge Telecom",
@@ -233,10 +142,9 @@ export async function seedIfEmpty(db: Db): Promise<void> {
         createdAt: nowIso,
         updatedAt: nowIso,
       })
-      .returning()
-      .get();
+      .$returningId();
 
-    const customer = tx
+    const [{ id: customerId }] = await tx
       .insert(customers)
       .values({
         name: "Maya Okafor",
@@ -247,61 +155,53 @@ export async function seedIfEmpty(db: Db): Promise<void> {
         createdAt: nowIso,
         updatedAt: nowIso,
       })
-      .returning()
-      .get();
+      .$returningId();
 
-    const shipment = tx
+    const [{ id: shipmentId }] = await tx
       .insert(shipments)
       .values({
         shipmentDate: localIsoDate(shipmentDate),
-        supplierId: supplier.id,
+        supplierId,
         notes: "Demo shipment — 3 models, 12 units, EU spec.",
       })
-      .returning()
-      .get();
+      .$returningId();
 
-    const modelRows = [];
+    const modelIds: number[] = [];
     for (const entry of catalogue) {
-      const model = tx
+      const [{ id: modelId }] = await tx
         .insert(phoneModels)
         .values({ modelName: entry.modelName, createdAt: nowIso })
-        .returning()
-        .get();
-      tx.insert(shipmentPhoneModels)
-        .values({
-          shipmentId: shipment.id,
-          phoneModelId: model.id,
-          createdAt: nowIso,
-        })
-        .run();
-      modelRows.push(model);
+        .$returningId();
+      await tx.insert(shipmentPhoneModels).values({
+        shipmentId,
+        phoneModelId: modelId,
+        createdAt: nowIso,
+      });
+      modelIds.push(modelId);
     }
 
     for (let i = 0; i < catalogue.length; i += 1) {
-      tx.insert(inventoryItems)
-        .values(
-          catalogue[i].imeis.map((imei) => ({
-            phoneModelId: modelRows[i].id,
-            imei,
-            status: "in_stock" as const,
-            receivedAt: nowIso,
-            shipmentId: shipment.id,
-          })),
-        )
-        .run();
+      await tx.insert(inventoryItems).values(
+        catalogue[i].imeis.map((imei) => ({
+          phoneModelId: modelIds[i],
+          imei,
+          status: "in_stock" as const,
+          receivedAt: nowIso,
+          shipmentId,
+        })),
+      );
     }
 
     const today = localIsoDate(now).replace(/-/g, "");
-    const order = tx
+    const [{ id: orderId }] = await tx
       .insert(orders)
       .values({
         orderNumber: `ORD-${today}-001`,
-        customerId: customer.id,
+        customerId,
         createdAt: nowIso,
         status: "draft",
       })
-      .returning()
-      .get();
+      .$returningId();
 
     const seededLines: Array<{ modelIndex: number; imeiIndex: number }> = [
       { modelIndex: 0, imeiIndex: 0 },
@@ -309,34 +209,35 @@ export async function seedIfEmpty(db: Db): Promise<void> {
     ];
 
     for (const line of seededLines) {
-      const model = modelRows[line.modelIndex];
+      const modelId = modelIds[line.modelIndex];
       const imei = catalogue[line.modelIndex].imeis[line.imeiIndex];
 
-      tx.update(inventoryItems)
-        .set({ status: "sold", soldAt: nowIso, orderId: order.id })
-        .where(sql`imei = ${imei}`)
-        .run();
+      await tx
+        .update(inventoryItems)
+        .set({ status: "sold", soldAt: nowIso, orderId })
+        .where(sql`imei = ${imei}`);
 
-      const existingLine = tx
-        .select()
-        .from(orderItems)
-        .where(sql`order_id = ${order.id} AND phone_model_id = ${model.id}`)
-        .get();
+      const existingLine = (
+        await tx
+          .select()
+          .from(orderItems)
+          .where(
+            and(eq(orderItems.orderId, orderId), eq(orderItems.phoneModelId, modelId)),
+          )
+      )[0];
 
       if (existingLine) {
-        tx.update(orderItems)
+        await tx
+          .update(orderItems)
           .set({ quantity: existingLine.quantity + 1 })
-          .where(sql`id = ${existingLine.id}`)
-          .run();
+          .where(eq(orderItems.id, existingLine.id));
       } else {
-        tx.insert(orderItems)
-          .values({
-            orderId: order.id,
-            phoneModelId: model.id,
-            quantity: 1,
-            unitPrice: catalogue[line.modelIndex].sellingPrice,
-          })
-          .run();
+        await tx.insert(orderItems).values({
+          orderId,
+          phoneModelId: modelId,
+          quantity: 1,
+          unitPrice: catalogue[line.modelIndex].sellingPrice,
+        });
       }
     }
   });

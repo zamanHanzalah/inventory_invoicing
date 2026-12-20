@@ -146,7 +146,7 @@ test("manager cannot escalate privileges, health leaks nothing, CSRF and login r
   await signIn(page, E2E_ADMIN.username, E2E_ADMIN.password);
   const adminHealth = await page.request.get("/api/health");
   const adminHealthJson = (await adminHealth.json()) as Record<string, unknown>;
-  expect(adminHealthJson.database).toBe("sqlite");
+  expect(adminHealthJson.database).toBe("mysql");
 });
 
 /**
@@ -243,7 +243,7 @@ test("employee inventory and packing payloads are masked, manager keeps the full
   // ── Employee: masked inventory and masked packing detail ────────────────
   const employeeName = `e2e.mask.${suffix}`;
   const employeePassword = `MaskPass!${suffix}`;
-  ensureEmployeeUser(employeeName, employeePassword);
+  await ensureEmployeeUser(employeeName, employeePassword);
 
   await signIn(page, employeeName, employeePassword);
 

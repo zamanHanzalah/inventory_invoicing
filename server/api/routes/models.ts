@@ -164,15 +164,14 @@ modelsRouter.post("/shipments/:id/models", requireAuth, requireManager, async (r
   let phoneType = await findPhoneTypeByName(input.modelName);
   let createdType = false;
   if (!phoneType) {
-    phoneType = (
-      await db
-        .insert(phoneModels)
-        .values({
-          modelName: input.modelName,
-          createdAt: new Date().toISOString(),
-        })
-        .returning()
-    )[0];
+    const [{ id: createdModelId }] = await db
+      .insert(phoneModels)
+      .values({
+        modelName: input.modelName,
+        createdAt: new Date().toISOString(),
+      })
+      .$returningId();
+    phoneType = (await db.select().from(phoneModels).where(eq(phoneModels.id, createdModelId)))[0];
     createdType = true;
   }
 
@@ -242,13 +241,13 @@ modelsRouter.patch(
     if (!model) throw notFound(MESSAGES.modelNotFound, "MODEL_NOT_FOUND");
 
     let updatedUnits = 0;
-    db.transaction((tx) => {
-      tx.update(shipmentPhoneModels)
+    await db.transaction(async (tx) => {
+      await tx
+        .update(shipmentPhoneModels)
         .set({ cost: input.cost })
-        .where(eq(shipmentPhoneModels.id, link.id))
-        .run();
+        .where(eq(shipmentPhoneModels.id, link.id));
 
-      const result = tx
+      const [result] = await tx
         .update(inventoryItems)
         .set({ cost: input.cost })
         .where(
@@ -257,10 +256,8 @@ modelsRouter.patch(
             eq(inventoryItems.shipmentId, shipmentId),
             eq(inventoryItems.status, "in_stock"),
           ),
-        )
-        .returning({ id: inventoryItems.id })
-        .all();
-      updatedUnits = result.length;
+        );
+      updatedUnits = Number(result.affectedRows ?? 0);
     });
 
     void logAudit({
@@ -329,11 +326,11 @@ modelsRouter.delete("/models/:id", requireAuth, requireManager, async (req, res)
     .where(eq(shipmentPhoneModels.phoneModelId, id));
   const shipmentIds = linkedShipments.map((row) => row.shipmentId);
 
-  db.transaction((tx) => {
-    tx.delete(shipmentPhoneModels)
-      .where(eq(shipmentPhoneModels.phoneModelId, id))
-      .run();
-    tx.delete(phoneModels).where(eq(phoneModels.id, id)).run();
+  await db.transaction(async (tx) => {
+    await tx
+      .delete(shipmentPhoneModels)
+      .where(eq(shipmentPhoneModels.phoneModelId, id));
+    await tx.delete(phoneModels).where(eq(phoneModels.id, id));
   });
 
   void logAudit({
@@ -452,9 +449,7 @@ modelsRouter.post("/models/:id/imeis", requireAuth, async (req, res) => {
   const nowIso = new Date().toISOString();
   const single = rawList.length === 1;
 
-  // better-sqlite3 is a synchronous driver: drizzle hands this callback straight
-  // to `sqlite.transaction()`, which rejects a function that returns a promise.
-  const results = db.transaction((tx): IntakeResult[] => {
+  const results = await db.transaction(async (tx): Promise<IntakeResult[]> => {
     const out: IntakeResult[] = [];
     const seenInBatch = new Set<string>();
 
@@ -476,11 +471,12 @@ modelsRouter.post("/models/:id/imeis", requireAuth, async (req, res) => {
         continue;
       }
 
-      const existing = tx
-        .select({ id: inventoryItems.id })
-        .from(inventoryItems)
-        .where(eq(inventoryItems.imei, imei))
-        .get();
+      const existing = (
+        await tx
+          .select({ id: inventoryItems.id })
+          .from(inventoryItems)
+          .where(eq(inventoryItems.imei, imei))
+      )[0];
 
       if (existing) {
         out.push({
@@ -492,16 +488,14 @@ modelsRouter.post("/models/:id/imeis", requireAuth, async (req, res) => {
         continue;
       }
 
-      tx.insert(inventoryItems)
-        .values({
-          phoneModelId: id,
-          imei,
-          status: "in_stock",
-          receivedAt: nowIso,
-          cost: target.cost ?? null,
-          shipmentId: target.shipmentId,
-        })
-        .run();
+      await tx.insert(inventoryItems).values({
+        phoneModelId: id,
+        imei,
+        status: "in_stock",
+        receivedAt: nowIso,
+        cost: target.cost ?? null,
+        shipmentId: target.shipmentId,
+      });
 
       seenInBatch.add(imei);
       out.push({ input: raw, imei, ok: true });

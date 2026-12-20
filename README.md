@@ -1,6 +1,6 @@
 # Ledger — Phone Inventory & Invoicing
 
-An inventory, invoicing and access-controlled operations system for phone wholesalers. Built with React + Vite, an Express API mounted inside the Vite dev server, and **SQLite via Drizzle ORM + better-sqlite3**.
+An inventory, invoicing and access-controlled operations system for phone wholesalers. Built with React + Vite, an Express API (dev middleware in Vite, standalone server in production), and **MySQL via Drizzle ORM + mysql2**.
 
 ```
 Shipment (active → completed) → Phone models → IMEI intake → Manager plans order items → Packing (scan exact requested IMEIs) → Manager invoices (summary + IMEI manifest)
@@ -13,21 +13,31 @@ npm install
 npm run dev        # http://localhost:8080 — UI + API in one process
 ```
 
-- Data lives in **`./database.sqlite`** (git-ignored; created on first run).
-- On first run the schema is created and seeded with demo data (1 supplier, 1 customer, 1 shipment, 3 phone models, 12 IMEIs and one draft order) and an admin account with a **random one-time password** printed once to the server console. The UI shows a banner until the password is changed.
-- **`SESSION_SECRET`** signs the session cookie. Put it in `.env` (git-ignored; see `.env` in the project root). Without it the server falls back to a random per-process secret and reports `ephemeral` on the Settings screen.
+- Data lives in a **MySQL database** (e.g. the MySQL database on your Hostinger plan). Configure it in `.env` (git-ignored; see `.env` in the project root):
+  `DB_HOST`, `DB_PORT` (default `3306`), `DB_USER`, `DB_PASSWORD`, `DB_NAME`, and optionally `DB_SSL=true`.
+- On first run against an empty database the schema is created and seeded with demo data (1 supplier, 1 customer, 1 shipment, 3 phone models, 12 IMEIs and one draft order) and an admin account with a **random one-time password** printed once to the server console. The UI shows a banner until the password is changed.
+- **`SESSION_SECRET`** signs the session cookie. Put it in `.env`. Without it the server falls back to a random per-process secret and reports `ephemeral` on the Settings screen.
+- Requires **MySQL 8.0.16+** (or a recent MariaDB) for `CHECK` constraints.
 
-> The API is mounted by a Vite plugin (`server/api/plugin.ts`) and is only available through the dev server. `vite build` produces the static UI bundle, not a standalone server. The app is local-first — there is no hosted/serverless deployment (SQLite needs a writable local file).
+> In development the API is mounted by a Vite plugin (`server/api/plugin.ts`), so the dev server serves UI + API on one port. For production `npm run build` produces the static UI (`dist/`) **and** a bundled Express server (`server.js`); `npm start` runs that server on `PORT` (default `3000`) — it serves the built UI and mounts the same `/api` routes, so the whole app is a single Node process you can host on Hostinger (Node.js app) pointing at the Hostinger MySQL database.
 
 ### Scripts
 
 | Script | What it does |
 |---|---|
-| `npm run dev` | Starts the Vite dev server with the `/api` Express routes and SQLite attached |
+| `npm run dev` | Starts the Vite dev server with the `/api` Express routes and MySQL attached |
 | `npm run db:generate` | `drizzle-kit generate` — writes a new SQL migration if `server/db/schema.ts` changed |
-| `npm run build` | Production build of the UI |
+| `npm run build` | Production build: UI bundle (`dist/`) + bundled server (`server.js`) |
+| `npm start` | Runs the production server (`node server.js`) on `PORT` (default `3000`) |
 | `npm run lint` | ESLint |
-| `npm test` | Playwright e2e tests (`e2e-tests/`) |
+| `npm test` | Playwright e2e tests (`e2e-tests/`, run against the `DB_*` database) |
+
+### Deploying on Hostinger
+
+1. Create a MySQL database and user in hPanel and note the host, port, database name, user and password.
+2. Set the environment variables for the Node.js app: `DB_HOST`, `DB_PORT`, `DB_USER`, `DB_PASSWORD`, `DB_NAME`, `SESSION_SECRET`, `APP_ORIGIN` (your public https origin), `PORT` (Hostinger usually passes it), and `NODE_ENV=production`.
+3. Build (`npm run build`) and start with `npm start` (or `npm install && npm run build && npm start` as the startup command).
+4. On first boot the schema, triggers, demo data and the initial admin (one-time password printed to the app log) are created in the empty database.
 
 ## Authentication, roles & audit
 
@@ -41,7 +51,7 @@ npm run dev        # http://localhost:8080 — UI + API in one process
 - **Navigation:** role-specific. Employees see Dashboard → Inventory group (**Active Shipments**, **Inventory Search**) → standalone **Packing**. Managers see Dashboard → Inventory → Sales → Contacts → Administration groups. Admins see the same as managers plus a **Database** item at the bottom. A categorized, collapsible deep-teal sidebar on desktop (collapsed state remembered in `localStorage`) and a hamburger-driven Sheet drawer on mobile. Forbidden links/categories are hidden per role.
 - Permissions are enforced **on the server** for every route (403 when not allowed) as well as in the navigation/routes (`RequireRole` renders an access-restricted panel). Hidden links are not a security boundary. Unauthorized API attempts write a `permission_denied` audit entry with the method, path, actual role and required roles.
 - **Users screen (admin/manager):** create accounts, change roles, activate/deactivate accounts, reset passwords. You cannot deactivate or change your own role, and at least one active admin must remain. Every user can change their own password from the account menu.
-- **Audit log (admin/manager, read-only):** append-only record of sign-ins, failed/rate-limited logins, permission denials (method, path, role and required roles), customer/supplier/user changes, shipment/model creation and status changes, IMEI intake, order plan/packing actions, inventory status changes, invoicing and admin database clears/resets. Filters cover search, username, action, entity, shipment and date range. Bulk IMEI intake writes **one** audit entry for the whole action with the complete IMEI list stored in `details`; the audit table lets you expand that entry (and its Details dialog shows the list) to inspect every IMEI. SQLite triggers reject UPDATE/DELETE; there are no edit/delete endpoints.
+- **Audit log (admin/manager, read-only):** append-only record of sign-ins, failed/rate-limited logins, permission denials (method, path, role and required roles), customer/supplier/user changes, shipment/model creation and status changes, IMEI intake, order plan/packing actions, inventory status changes, invoicing and admin database clears/resets. Filters cover search, username, action, entity, shipment and date range. Bulk IMEI intake writes **one** audit entry for the whole action with the complete IMEI list stored in `details`; the audit table lets you expand that entry (and its Details dialog shows the list) to inspect every IMEI. MySQL triggers reject UPDATE/DELETE; there are no edit/delete endpoints.
 
 ## Database
 
@@ -61,7 +71,7 @@ Schema: `server/db/schema.ts` · Migrations: `drizzle/` · Config: `drizzle.conf
 | `invoices` | Immutable invoice record per order: sequential `INV-YYYYMMDD-NNN` number, units, grand total |
 | `audit_logs` | Append-only audit trail with user, action, entity and JSON details |
 
-**Constraints (enforced in SQLite, mirrored by the API and the forms):**
+**Constraints (enforced in MySQL, mirrored by the API and the forms):**
 
 - `customers` / `suppliers`: non-empty name; optional email must look like an address
 - `shipments`: valid date; supplier FK; `status IN ('active','completed')` (defaults to `active`)
@@ -77,7 +87,7 @@ Schema: `server/db/schema.ts` · Migrations: `drizzle/` · Config: `drizzle.conf
 
 ### Migrations
 
-The SQLite schema is applied automatically on every dev-server boot (`server/db/migrations.ts`): one idempotent DDL payload (`CREATE TABLE IF NOT EXISTS` / `CREATE INDEX IF NOT EXISTS` / `CREATE TRIGGER IF NOT EXISTS`) that creates the tables, check constraints, indexes and the `invoices_no_update` / `invoices_no_delete` / `audit_logs_no_update` / `audit_logs_no_delete` triggers. Replaying it is safe against an existing `database.sqlite`. A schema change means editing both `server/db/schema.ts` and that DDL; `npm run db:generate` (`drizzle-kit generate`, SQLite dialect) can still produce a SQL diff if you want one.
+The MySQL schema is applied automatically on every server boot (`server/db/migrations.ts`): one idempotent DDL payload (`CREATE TABLE IF NOT EXISTS` with inline indexes, foreign keys and `CHECK` constraints) plus the `invoices_no_update` / `invoices_no_delete` / `audit_logs_no_update` / `audit_logs_no_delete` triggers (MySQL has no `CREATE TRIGGER IF NOT EXISTS`, so trigger existence is checked in `information_schema.TRIGGERS` first). Replaying it is safe against an existing database. A schema change means editing both `server/db/schema.ts` and that DDL.
 
 ## Workflow rules
 
@@ -174,19 +184,21 @@ All routes except `/health` and `/auth/login` require a signed-in session. `M` =
 
 ### Admin Database console
 
-Only admins can open `/database`. It lists all 10 application tables with row counts, previews rows read-only (paginated, redacting password hashes), and offers safe clears: presets **Clear packing queue**, **Clear unused stock & records** and **Safe operational reset**, plus per-table clears. Every action requires typing `CLEAR DATA` and logs an audit row. Protected data is never cleared: `users`, `invoices`, `audit_logs` and `order_items` are inspect-only, invoiced orders and the records needed to render their invoices are skipped, sold IMEIs are preserved, and only in-stock IMEIs not tied to a requested order line are deleted. Presets compose child-first, FK-safe transactions (never toggling `PRAGMA foreign_keys`) and report `cleared` / `skipped` counts.
+Only admins can open `/database`. It lists all 11 application tables with row counts, previews rows read-only (paginated, redacting password hashes), and offers clears: presets **Clear packing queue**, **Clear unused stock & records**, **Safe operational reset** and **Wipe all testing data**, plus per-table clears. Every action requires typing `CLEAR DATA`, re-entering the admin password, and logs an audit row. Protected data is never cleared: `users`, `audit_logs` and `order_items` are inspect-only, the safe presets skip invoiced orders and the records needed to render their invoices, sold IMEIs are preserved, and only in-stock IMEIs not tied to a requested order line are deleted. Presets compose child-first, FK-safe transactions and report `cleared` / `skipped` counts. **Wipe all testing data** (and per-table clears of `orders`, `invoices`, `customers`) hard-deletes invoice rows: because `DROP TRIGGER` implicitly commits in MySQL, the invoice triggers are dropped before the transaction and re-created afterwards; an append-only snapshot of the destroyed invoices is written to `audit_logs`.
 
 Errors are uniform: `{ "error": { "code", "message", "field"?, "fields"? } }`. Validation schemas live in `src/lib/validation.ts` and are imported by both the API and the forms so the rules cannot drift. All SQL goes through Drizzle (parameterised) — no string-concatenated user input. Mutations write to `audit_logs`.
 
 ## Project layout
 
 ```
-drizzle/                 drizzle-kit output dir (SQLite SQL diffs if generated)
-server/db/migrations.ts  applied idempotent SQLite DDL + triggers (runs on every boot)
+drizzle/                 drizzle-kit output dir
+scripts/build-server.mjs esbuild bundle of server/index.ts → server.js (production)
+server/index.ts          production Express entry (static dist/ + /api + SPA fallback)
+server/db/migrations.ts  applied idempotent MySQL DDL + triggers (runs on every boot)
 e2e-tests/               Playwright specs (critical journey, RBAC, shipment lifecycle, navigation)
 server/
   auth/                  bcrypt passwords, signed session cookies
-  db/                    schema, connection, migrations, invoice numbering, seed
+  db/                    schema (mysql-core), mysql2 connection, migrations, invoice numbering, seed
   api/                   Express app, query/validation/error helpers, audit, RBAC middleware, routes
 src/
   components/            AppShell, ScannerInput, FilterBar/Pagination/SortableHeader, pickers, invoice sheets, ui/*
@@ -198,4 +210,4 @@ src/
 
 ## Resetting the data
 
-Admins can clear operational data safely from the **Database** page (typed `CLEAR DATA` confirmation) — users, invoices and audit logs are always preserved. To start from a completely blank database, stop the dev server, delete `database.sqlite` (plus any `-wal` / `-shm` files next to it), and start again: the schema is re-created and demo data plus a fresh admin with a one-time password are seeded automatically.
+Admins can clear operational data from the **Database** page (typed `CLEAR DATA` confirmation + admin password) — the safe presets preserve users, invoices and audit logs; **Wipe all testing data** empties every business table including invoices (users and audit logs are kept, and the destroyed invoices are archived in the audit log). To start from a completely blank database, empty the configured MySQL database (e.g. drop and re-create it in hPanel) and start the server again: the schema is re-created and demo data plus a fresh admin with a one-time password are seeded automatically.

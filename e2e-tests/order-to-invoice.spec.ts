@@ -1,6 +1,7 @@
 import { test, expect, type Page } from "@playwright/test";
 import { E2E_ADMIN, ensureE2eAdmin } from "./fixtures/admin";
 import { deleteAsPage, patchAsPage, postAsPage } from "./fixtures/csrf";
+import { installedTriggerNames, testPool } from "./fixtures/test-db";
 
 test.describe.configure({ timeout: 60_000 });
 
@@ -685,10 +686,11 @@ test("admin database console inspects tables and safely clears operational data"
   const deniedJson = (await deniedRes.json()) as { total: number };
   expect(deniedJson.total).toBeGreaterThanOrEqual(2);
 
-  // Wipe all testing data destroys invoice records (dropping the immutability
-  // triggers), so it is gated behind ALLOW_DESTRUCTIVE_CLEAR. With the flag
-  // unset the clear must be refused, and nothing may be deleted.
+  // Wipe all testing data hard-deletes every business table — including
+  // invoiced orders and invoices. The invoice immutability triggers are
+  // dropped first, the transaction runs, then the triggers are re-created.
   const usersBeforeWipe = (await (await page.request.get("/api/users?pageSize=100")).json()) as { total: number };
+  const auditBeforeWipe = (await (await page.request.get("/api/audit-logs?pageSize=1")).json()) as { total: number };
   // Wait out the admin clear cooldown (2s) after the previous clear.
   await new Promise((resolve) => setTimeout(resolve, 2200));
   const wipeRes = await postAsPage(page, "/api/admin/database/clear", {
@@ -697,22 +699,105 @@ test("admin database console inspects tables and safely clears operational data"
     confirmation: "CLEAR DATA",
     password: E2E_ADMIN.password,
   });
-  expect(wipeRes.status()).toBe(403);
-  const wipeBody = (await wipeRes.json()) as { error: { code: string } };
-  expect(wipeBody.error.code).toBe("DESTRUCTIVE_CLEAR_DISABLED");
+  expect(wipeRes.status()).toBe(200);
 
-  // Nothing was destroyed: users, invoices and the audit log are intact.
+  const tablesAfterWipe = (await (
+    await page.request.get("/api/admin/database/tables")
+  ).json()) as { tables: Array<{ name: string; rowCount: number }> };
+  for (const name of [
+    "customers",
+    "suppliers",
+    "shipments",
+    "shipment_phone_models",
+    "phone_models",
+    "inventory_items",
+    "orders",
+    "order_items",
+    "invoices",
+  ]) {
+    const meta = tablesAfterWipe.tables.find((table) => table.name === name);
+    expect(meta?.rowCount, `${name} should be empty after wipe_all`).toBe(0);
+  }
+
+  // Users and the append-only audit log survive the wipe (and the wipe itself
+  // is recorded in it).
   const usersAfterWipe = (await (await page.request.get("/api/users?pageSize=100")).json()) as { total: number };
   expect(usersAfterWipe.total).toBe(usersBeforeWipe.total);
-  const invoicesAfterWipe = (await (await page.request.get("/api/invoices?pageSize=1")).json()) as { total: number };
-  expect(invoicesAfterWipe.total).toBeGreaterThanOrEqual(invoicesAfter.total);
+  const auditAfterWipe = (await (await page.request.get("/api/audit-logs?pageSize=1")).json()) as { total: number };
+  expect(auditAfterWipe.total).toBeGreaterThan(auditBeforeWipe.total);
 
-  // DB stays queryable and the invoice triggers are still enforced: the
-  // console still lists tables and a later invoice delete is blocked again.
-  const tablesAfterWipe = await page.request.get("/api/admin/database/tables");
-  expect(tablesAfterWipe.status()).toBe(200);
-  const invoicesPreview = await page.request.get("/api/admin/database/tables/invoices");
-  expect(invoicesPreview.status()).toBe(200);
+  // The immutability / append-only triggers are put back after the wipe.
+  const triggers = await installedTriggerNames();
+  for (const trigger of [
+    "invoices_no_update",
+    "invoices_no_delete",
+    "audit_logs_no_update",
+    "audit_logs_no_delete",
+  ]) {
+    expect(triggers).toContain(trigger);
+  }
+
+  // The recreated invoice trigger is enforced again: a fresh invoiced order
+  // cannot be edited or deleted at the SQL level.
+  const stamp2 = Date.now().toString();
+  const suffix2 = stamp2.slice(-6);
+  const imei = `77007${stamp2.slice(-10)}`;
+  const triggerSupplier = (await (
+    await postAsPage(page, "/api/suppliers", { name: `Trigger Supplier ${suffix2}` })
+  ).json()) as { id: number };
+  const triggerShipment = (await (
+    await postAsPage(page, "/api/shipments", {
+      shipmentDate: new Date().toISOString().slice(0, 10),
+      supplierId: triggerSupplier.id,
+    })
+  ).json()) as { id: number };
+  const triggerModel = (await (
+    await postAsPage(page, `/api/shipments/${triggerShipment.id}/models`, {
+      modelName: `Trigger Phone ${suffix2}`,
+      cost: 50,
+    })
+  ).json()) as { id: number };
+  expect(
+    (
+      await postAsPage(page, `/api/models/${triggerModel.id}/imeis`, {
+        imeis: [imei],
+        shipmentId: triggerShipment.id,
+      })
+    ).status(),
+  ).toBeLessThan(300);
+  const triggerCustomer = (await (
+    await postAsPage(page, "/api/customers", { name: `Trigger Customer ${suffix2}` })
+  ).json()) as { id: number };
+  const triggerOrder = (await (
+    await postAsPage(page, "/api/orders", {
+      orderNumber: `TRG-${suffix2}`,
+      customerId: triggerCustomer.id,
+    })
+  ).json()) as { id: number };
+  expect(
+    (await postAsPage(page, `/api/packing/orders/${triggerOrder.id}/scan`, { imei })).status(),
+  ).toBe(200);
+  expect(
+    (
+      await postAsPage(page, `/api/orders/${triggerOrder.id}/items`, {
+        phoneModelId: triggerModel.id,
+        unitPrice: 80,
+      })
+    ).status(),
+  ).toBeLessThan(300);
+  expect(
+    (await postAsPage(page, `/api/packing/orders/${triggerOrder.id}/pack`, {})).status(),
+  ).toBe(200);
+  expect((await postAsPage(page, `/api/orders/${triggerOrder.id}/invoice`, {})).status()).toBeLessThan(300);
+
+  await expect(
+    testPool().query("UPDATE invoices SET grand_total = grand_total + 1 WHERE order_id = ?", [
+      triggerOrder.id,
+    ]),
+  ).rejects.toThrow(/invoices are immutable/i);
+  await expect(
+    testPool().query("DELETE FROM invoices WHERE order_id = ?", [triggerOrder.id]),
+  ).rejects.toThrow(/invoices are immutable/i);
 });
 
 /**

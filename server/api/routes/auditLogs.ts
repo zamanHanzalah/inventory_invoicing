@@ -95,7 +95,7 @@ auditLogsRouter.get(
           OR (
             ${auditLogs.action} = 'inventory.intake'
             AND ${auditLogs.details} LIKE '%"shipmentId"%'
-            AND CAST(json_extract(${auditLogs.details}, '$.shipmentId') AS integer) = ${shipmentId}
+            AND CAST(JSON_UNQUOTE(JSON_EXTRACT(${auditLogs.details}, '$.shipmentId')) AS SIGNED) = ${shipmentId}
           )
         )`
       : undefined;

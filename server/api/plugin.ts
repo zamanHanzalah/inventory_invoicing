@@ -3,17 +3,21 @@ import { ensureDatabase } from "../db/client";
 import { createApiApp } from "./app";
 
 /**
- * Mounts the Express API on the Vite dev server at /api, so the whole app
- * (UI + SQLite backend) runs from a single `npm run dev` process.
+ * DEV ONLY: mounts the Express API on the Vite dev server at /api, so the whole
+ * app (UI + MySQL-backed API) runs from a single `npm run dev` process.
+ *
+ * `vite build` never loads this plugin — the production server lives in
+ * `server/index.ts` (bundled to `server.js`), so no database code can end up in
+ * the browser bundle.
  */
 export function apiPlugin(): Plugin {
   return {
-    name: "ledger-sqlite-api",
+    name: "ledger-mysql-api",
     apply: "serve",
     async configureServer(server) {
       try {
         await ensureDatabase();
-        console.log("[ledger] SQLite database ready");
+        console.log("[ledger] MySQL database ready");
       } catch (error) {
         console.error("[ledger] Database initialisation failed:", error);
       }

@@ -64,8 +64,8 @@ invoiceRouter.post(
     let totalUnits = 0;
     let grandTotal = 0;
 
-    db.transaction((tx) => {
-      const order = tx.select().from(orders).where(eq(orders.id, orderId)).get();
+    await db.transaction(async (tx) => {
+      const order = (await tx.select().from(orders).where(eq(orders.id, orderId)))[0];
       if (!order) throw notFound(MESSAGES.orderNotFound, "ORDER_NOT_FOUND");
       if (order.status === "invoiced") {
         throw conflict(
@@ -81,15 +81,14 @@ invoiceRouter.post(
       }
       orderNumber = order.orderNumber;
 
-      const scannedGroups = tx
+      const scannedGroups = await tx
         .select({
           phoneModelId: inventoryItems.phoneModelId,
           count: sql<number>`count(*)`,
         })
         .from(inventoryItems)
         .where(eq(inventoryItems.orderId, orderId))
-        .groupBy(inventoryItems.phoneModelId)
-        .all();
+        .groupBy(inventoryItems.phoneModelId);
 
       if (scannedGroups.length === 0) {
         throw badRequest(
@@ -98,15 +97,14 @@ invoiceRouter.post(
         );
       }
 
-      const lines = tx
+      const lines = await tx
         .select({
           phoneModelId: orderItems.phoneModelId,
           quantity: orderItems.quantity,
           unitPrice: orderItems.unitPrice,
         })
         .from(orderItems)
-        .where(eq(orderItems.orderId, orderId))
-        .all();
+        .where(eq(orderItems.orderId, orderId));
 
       for (const group of scannedGroups) {
         const line = lines.find((candidate) => candidate.phoneModelId === group.phoneModelId);
@@ -131,19 +129,17 @@ invoiceRouter.post(
       );
 
       const now = new Date();
-      invoiceNumber = nextInvoiceNumber(tx, now);
-      tx.insert(invoices)
-        .values({
-          orderId,
-          invoiceNumber,
-          totalUnits,
-          grandTotal,
-          createdAt: now.toISOString(),
-          createdBy: actor.id,
-        })
-        .run();
+      invoiceNumber = await nextInvoiceNumber(tx, now);
+      await tx.insert(invoices).values({
+        orderId,
+        invoiceNumber,
+        totalUnits,
+        grandTotal,
+        createdAt: now.toISOString(),
+        createdBy: actor.id,
+      });
 
-      tx.update(orders).set({ status: "invoiced" }).where(eq(orders.id, orderId)).run();
+      await tx.update(orders).set({ status: "invoiced" }).where(eq(orders.id, orderId));
     });
 
     void logAudit({

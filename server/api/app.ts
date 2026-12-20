@@ -1,5 +1,5 @@
 import express from "express";
-import { sqlite } from "../db/client";
+import { pool } from "../db/client";
 import { migrationCount } from "../db/migrations";
 import { sessionSecretSource } from "../auth/session";
 import { errorHandler } from "./errors";
@@ -50,7 +50,7 @@ export function createApiApp() {
   app.get("/health", async (req, res) => {
     let ok = true;
     try {
-      sqlite.prepare("select 1").get();
+      await pool.query("SELECT 1");
     } catch (error) {
       ok = false;
       console.error("[api] health check failed:", error);
@@ -65,7 +65,7 @@ export function createApiApp() {
 
     res.status(ok ? 200 : 500).json({
       ok,
-      database: "sqlite",
+      database: "mysql",
       migrations: migrationCount(),
       sessionSecret: sessionSecretSource(),
     });

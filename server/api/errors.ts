@@ -78,47 +78,125 @@ export function parseId(raw: string, label = "id"): number {
   return value;
 }
 
-/** Turns SQLite constraint violations into the same friendly messages the UI shows. */
-export function translateSqliteError(error: unknown): AppError | null {
-  if (!error || typeof error !== "object") return null;
-  const code = String((error as { code?: unknown }).code ?? "");
-  const message = String((error as { message?: unknown }).message ?? "");
+/** MySQL / MariaDB error numbers the app translates into friendly messages. */
+const ER_DUP_ENTRY = 1062;
+const ER_BAD_NULL_ERROR = 1048;
+const ER_DATA_TOO_LONG = 1406;
+const ER_ROW_IS_REFERENCED_2 = 1451;
+const ER_NO_REFERENCED_ROW_2 = 1452;
+const ER_SIGNAL_EXCEPTION = 1644;
+const ER_CHECK_CONSTRAINT_VIOLATED = 3819;
+const ER_CONSTRAINT_FAILED = 4025;
 
-  if (!code.startsWith("SQLITE_CONSTRAINT")) return null;
+type DatabaseErrorInfo = {
+  errno: number | null;
+  code: string;
+  message: string;
+};
 
-  if (code === "SQLITE_CONSTRAINT_UNIQUE" || code === "SQLITE_CONSTRAINT_PRIMARYKEY") {
-    if (message.includes("inventory_items.imei")) {
+/**
+ * Pulls the driver error out of whatever a query threw. Drizzle may wrap the
+ * mysql2 error in a generic `query failed` error whose `cause` holds the real
+ * `code` / `errno` / `sqlMessage`, so the chain is walked (bounded).
+ */
+function databaseErrorInfo(error: unknown): DatabaseErrorInfo | null {
+  let current: unknown = error;
+  let fallback: DatabaseErrorInfo | null = null;
+
+  for (let depth = 0; depth < 4; depth += 1) {
+    if (!current || typeof current !== "object") break;
+    const candidate = current as {
+      errno?: unknown;
+      code?: unknown;
+      sqlMessage?: unknown;
+      message?: unknown;
+      cause?: unknown;
+    };
+    const errno = typeof candidate.errno === "number" ? candidate.errno : null;
+    const code = typeof candidate.code === "string" ? candidate.code : "";
+    const message = String(candidate.sqlMessage ?? candidate.message ?? "");
+
+    if (errno !== null || code.startsWith("ER_")) {
+      const info: DatabaseErrorInfo = { errno, code, message };
+      if (errno !== null) return info;
+      if (!fallback) fallback = info;
+    }
+    current = candidate.cause;
+  }
+
+  return fallback;
+}
+
+/** Turns MySQL/MariaDB constraint violations into the same friendly messages the UI shows. */
+export function translateDatabaseError(error: unknown): AppError | null {
+  const info = databaseErrorInfo(error);
+  if (!info) return null;
+  const { errno, code, message } = info;
+
+  const isDuplicate = errno === ER_DUP_ENTRY || code === "ER_DUP_ENTRY";
+  const isForeignKey =
+    errno === ER_ROW_IS_REFERENCED_2 ||
+    errno === ER_NO_REFERENCED_ROW_2 ||
+    code === "ER_ROW_IS_REFERENCED_2" ||
+    code === "ER_NO_REFERENCED_ROW_2";
+  const isCheck =
+    errno === ER_CHECK_CONSTRAINT_VIOLATED ||
+    errno === ER_CONSTRAINT_FAILED ||
+    code === "ER_CHECK_CONSTRAINT_VIOLATED" ||
+    code === "ER_CONSTRAINT_FAILED";
+  const isSignal = errno === ER_SIGNAL_EXCEPTION || code === "ER_SIGNAL_EXCEPTION";
+  const isNotNull = errno === ER_BAD_NULL_ERROR || code === "ER_BAD_NULL_ERROR";
+  const isTooLong = errno === ER_DATA_TOO_LONG || code === "ER_DATA_TOO_LONG";
+
+  if (isDuplicate) {
+    if (message.includes("inventory_items_imei_unique") || message.includes("inventory_items.imei")) {
       return conflict(MESSAGES.imeiDuplicate, "IMEI_DUPLICATE", "imei");
     }
-    if (message.includes("orders.order_number")) {
+    if (message.includes("orders_order_number_unique") || message.includes("orders.order_number")) {
       return conflict(MESSAGES.orderNumberTaken, "ORDER_NUMBER_TAKEN", "orderNumber");
     }
-    if (message.includes("order_items.order_id")) {
+    if (
+      message.includes("order_items_order_model_unique") ||
+      message.includes("order_items.order_id")
+    ) {
       return conflict(
         "This model is already on the order.",
         "ORDER_ITEM_DUPLICATE",
       );
     }
-    if (message.includes("users.username")) {
+    if (message.includes("users_username_unique") || message.includes("users.username")) {
       return conflict("That username is already taken.", "USERNAME_TAKEN", "username");
     }
-    if (message.includes("invoices.invoice_number")) {
+    if (
+      message.includes("invoices_invoice_number_unique") ||
+      message.includes("invoices.invoice_number")
+    ) {
       return conflict("Invoice number is already in use.", "INVOICE_NUMBER_TAKEN");
     }
-    if (message.includes("invoices.order_id")) {
+    if (message.includes("invoices_order_id_unique") || message.includes("invoices.order_id")) {
       return conflict("This order already has an invoice.", "ORDER_ALREADY_INVOICED");
     }
-    if (message.includes("phone_models.model_name")) {
+    if (
+      message.includes("phone_models_model_name_unique") ||
+      message.includes("phone_models.model_name")
+    ) {
       return conflict(
         "That phone type already exists in the catalogue.",
         "PHONE_TYPE_EXISTS",
         "modelName",
       );
     }
+    if (message.includes("shipment_phone_models_unique")) {
+      return conflict(
+        "That phone type is already on this shipment.",
+        "SHIPMENT_MODEL_DUPLICATE",
+        "modelName",
+      );
+    }
     return conflict("This record already exists.", "UNIQUE_VIOLATION");
   }
 
-  if (code === "SQLITE_CONSTRAINT_CHECK") {
+  if (isCheck) {
     if (message.includes("inventory_items_imei_format")) {
       return badRequest(MESSAGES.imeiFormat, "imei");
     }
@@ -188,14 +266,14 @@ export function translateSqliteError(error: unknown): AppError | null {
     return badRequest("The database rejected that value.", "constraint");
   }
 
-  if (code === "SQLITE_CONSTRAINT_FOREIGNKEY") {
+  if (isForeignKey) {
     return badRequest(
       "A referenced record does not exist (or is still in use).",
       "foreignKey",
     );
   }
 
-  if (code === "SQLITE_CONSTRAINT_TRIGGER") {
+  if (isSignal) {
     if (message.includes("audit_logs is append-only")) {
       return forbidden("Audit log entries cannot be modified or deleted.");
     }
@@ -205,11 +283,15 @@ export function translateSqliteError(error: unknown): AppError | null {
     return badRequest("The database rejected that change.", "constraint");
   }
 
-  if (code === "SQLITE_CONSTRAINT_NOTNULL") {
+  if (isNotNull) {
     return badRequest("A required value is missing.", "required");
   }
 
-  return badRequest("The database rejected that change.", "constraint");
+  if (isTooLong) {
+    return badRequest("The database rejected that value.", "constraint");
+  }
+
+  return null;
 }
 
 export function errorHandler(
@@ -232,7 +314,7 @@ export function errorHandler(
       fields,
     );
   } else {
-    const translated = translateSqliteError(error);
+    const translated = translateDatabaseError(error);
     if (translated) {
       appError = translated;
     } else {

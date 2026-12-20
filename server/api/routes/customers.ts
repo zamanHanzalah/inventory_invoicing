@@ -63,12 +63,11 @@ customersRouter.post("/customers", requireAuth, requireManager, async (req, res)
   const data = normalizePartyInput(input);
   const now = new Date().toISOString();
 
-  const created = (
-    await db
-      .insert(customers)
-      .values({ ...data, createdAt: now, updatedAt: now })
-      .returning()
-  )[0];
+  const [{ id: createdId }] = await db
+    .insert(customers)
+    .values({ ...data, createdAt: now, updatedAt: now })
+    .$returningId();
+  const created = (await db.select().from(customers).where(eq(customers.id, createdId)))[0];
 
   void logAudit({
     userId: actor.id,
@@ -88,13 +87,11 @@ customersRouter.patch("/customers/:id", requireAuth, requireManager, async (req,
 
   const input = parseBody(customerInputSchema, req.body);
   const data = normalizePartyInput(input);
-  const updated = (
-    await db
-      .update(customers)
-      .set({ ...data, updatedAt: new Date().toISOString() })
-      .where(eq(customers.id, id))
-      .returning()
-  )[0];
+  await db
+    .update(customers)
+    .set({ ...data, updatedAt: new Date().toISOString() })
+    .where(eq(customers.id, id));
+  const updated = (await db.select().from(customers).where(eq(customers.id, id)))[0];
 
   void logAudit({
     userId: actor.id,
