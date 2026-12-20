@@ -21,6 +21,7 @@ import {
   currentUser,
   requireSession,
   resolveSessionUser,
+  tempPasswordExpired,
 } from "../middleware/auth";
 
 export const authRouter = Router();
@@ -144,7 +145,12 @@ authRouter.post("/auth/login", async (req, res) => {
     user ? user.passwordHash : DUMMY_HASH,
   );
 
-  if (!user || !passwordOk || !user.isActive) {
+  // A temporary password set by someone else expires, so a leaked or forgotten
+  // one cannot be used indefinitely. The account must sign in within the
+  // window and choose its own password.
+  const tempExpired = Boolean(user) && tempPasswordExpired(user as User, Math.floor(nowMs / 1000));
+
+  if (!user || !passwordOk || !user.isActive || tempExpired) {
     recordFailure(userKey, nowMs, MAX_ATTEMPTS);
     recordFailure(ipKey, nowMs, MAX_IP_ATTEMPTS);
     // The audit reason is recorded for operators, never surfaced to the caller
@@ -159,7 +165,13 @@ authRouter.post("/auth/login", async (req, res) => {
       details: {
         username: null,
         ip,
-        reason: !user ? "unknown_user" : !passwordOk ? "bad_password" : "inactive",
+        reason: !user
+          ? "unknown_user"
+          : !passwordOk
+            ? "bad_password"
+            : !user.isActive
+              ? "inactive"
+              : "temporary_password_expired",
       },
     });
     throw new AppError(401, "INVALID_CREDENTIALS", MESSAGES.invalidCredentials);

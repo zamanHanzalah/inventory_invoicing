@@ -1,4 +1,7 @@
 import crypto from "node:crypto";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
 import { and, eq, sql } from "drizzle-orm";
 import {
   customers,
@@ -33,16 +36,19 @@ function imeiSeries(prefix: string, start: number, count: number): string[] {
 /**
  * Seeds the first admin account whenever the users table is empty.
  *
- * A fresh install never ships a known default password: instead a random
- * one-time password is generated, printed once to the server console, and
- * stored bcrypt-hashed. The account is flagged `must_change_password`, so the
- * printed password cannot be used for anything except setting a new one.
+ * A fresh install never ships a known default password. The one-time password
+ * is taken from `BOOTSTRAP_ADMIN_PASSWORD` when set; otherwise one is generated
+ * and written to a 0600 file (`~/.ledger-admin-password` by default, or
+ * `ADMIN_PASSWORD_FILE`) so it never lands in the retained server log. Either
+ * way the account is flagged `must_change_password`, so the password can only
+ * be used to choose a new one.
  */
 export async function seedAdminUser(db: LedgerDatabase): Promise<void> {
   const existing = await db.select({ count: sql<number>`count(*)` }).from(users);
   if (existing[0] && Number(existing[0].count) > 0) return;
 
-  const generatedPassword = crypto.randomBytes(18).toString("base64url");
+  const fromEnv = (process.env.BOOTSTRAP_ADMIN_PASSWORD ?? "").trim();
+  const generatedPassword = fromEnv || crypto.randomBytes(18).toString("base64url");
   const nowIso = new Date().toISOString();
   await db.insert(users).values({
     username: "admin",
@@ -54,11 +60,39 @@ export async function seedAdminUser(db: LedgerDatabase): Promise<void> {
     updatedAt: nowIso,
   });
 
-  console.log(
-    "[db] created initial admin account — username: admin, password: " +
-      generatedPassword +
-      " (one-time: you must choose a new password on first sign-in).",
+  if (fromEnv) {
+    console.log(
+      "[db] created initial admin account — username: admin. " +
+        "The password is the BOOTSTRAP_ADMIN_PASSWORD you supplied; " +
+        "you must choose a new one on first sign-in, then remove that variable.",
+    );
+    return;
+  }
+
+  const passwordFile = path.resolve(
+    process.env.ADMIN_PASSWORD_FILE || path.join(os.homedir(), ".ledger-admin-password"),
   );
+  try {
+    fs.mkdirSync(path.dirname(passwordFile), { recursive: true });
+    fs.writeFileSync(passwordFile, `${generatedPassword}\n`, { mode: 0o600 });
+    fs.chmodSync(passwordFile, 0o600);
+    console.log(
+      `[db] created initial admin account — username: admin. The one-time password ` +
+        `was written to ${passwordFile} (mode 0600). Read it, sign in, choose a new ` +
+        "password, then delete the file.",
+    );
+  } catch (error) {
+    // Last resort: never leave the operator without a way in, but say plainly
+    // that this line should be purged from the logs after first sign-in.
+    console.error(
+      "[db] could not write the one-time admin password file:",
+      error instanceof Error ? error.message : error,
+    );
+    console.warn(
+      "!!! ONE-TIME ADMIN PASSWORD (delete this log line after first sign-in): " +
+        generatedPassword,
+    );
+  }
 }
 
 /**

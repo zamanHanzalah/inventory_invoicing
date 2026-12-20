@@ -12,7 +12,6 @@ import { AppError } from "../errors";
 import { logPermissionDenied, type AuthedUser } from "../audit";
 
 export type AuthedRequest = Request & { user?: AuthedUser };
-
 export function getActor(req: Request): AuthedUser | undefined {
   return (req as AuthedRequest).user;
 }
@@ -24,6 +23,34 @@ export function currentUser(req: Request): AuthedUser {
     throw new AppError(401, "UNAUTHENTICATED", "Please sign in to continue.");
   }
   return user;
+}
+
+/**
+ * A password set by someone else (the seeded one-time admin password, or an
+ * admin/manager reset) has a limited life: the account must sign in and choose
+ * its own password within this window, otherwise the temporary password stops
+ * working and an admin has to reset it again.
+ */
+const TEMP_PASSWORD_TTL_MS = 72 * 60 * 60 * 1000;
+
+/**
+ * When the current password hash was last written. `updated_at` is bumped by
+ * every account change, so this is the upper bound on the password's age — an
+ * older bound is taken when the session itself was issued after it (which
+ * means the session was created from a password set since the last update).
+ */
+function passwordSetAt(user: { updatedAt: string }, issuedAtSeconds: number): number {
+  const updated = new Date(user.updatedAt).getTime();
+  const updatedAt = Number.isNaN(updated) ? 0 : updated;
+  return Math.min(updatedAt, issuedAtSeconds * 1000);
+}
+
+export function tempPasswordExpired(
+  user: { updatedAt: string; mustChangePassword: boolean },
+  issuedAtSeconds: number,
+): boolean {
+  if (!user.mustChangePassword) return false;
+  return Date.now() - passwordSetAt(user, issuedAtSeconds) > TEMP_PASSWORD_TTL_MS;
 }
 
 /**
@@ -40,6 +67,9 @@ export async function resolveSessionUser(req: Request): Promise<AuthedUser | nul
   if (!user) return null;
   if (!user.isActive) return null;
   if (passwordFingerprint(user.passwordHash) !== payload.pwv) return null;
+
+  // A stale temporary password is not a usable credential any more.
+  if (tempPasswordExpired(user, payload.iat)) return null;
 
   return {
     id: user.id,

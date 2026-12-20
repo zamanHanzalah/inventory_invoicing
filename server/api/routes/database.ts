@@ -211,6 +211,16 @@ const CLEAR_REAUTH_WINDOW_SECONDS = 30 * 60;
 const TRIGGER_DROPPING_TABLES = new Set(["orders", "invoices", "customers"]);
 
 /**
+ * Clears that destroy invoice history have to drop the immutability triggers
+ * for the duration of the delete, which leaves a (small) window where the
+ * database itself does not enforce "invoices are immutable". That trade-off is
+ * acceptable for a testing console, so it is refused in production.
+ */
+function triggerDroppingClearsAllowed(): boolean {
+  return process.env.NODE_ENV !== "production";
+}
+
+/**
  * Serialises clears in this process: two clears must never interleave, or one
  * could re-create the triggers while the other is still deleting invoices.
  */
@@ -883,6 +893,24 @@ databaseRouter.post("/admin/database/clear", async (req, res) => {
       throw badRequest("Choose a valid reset preset.", "preset");
     }
     needsTriggerDrop = presetName === "wipe_all";
+  }
+
+  if (needsTriggerDrop && !triggerDroppingClearsAllowed()) {
+    logPermissionDenied(req, {
+      entityType: "database",
+      entityId: null,
+      details: {
+        reason: "trigger_drop_disabled_in_production",
+        target: input.target,
+        table: input.table ?? null,
+        preset: input.preset ?? null,
+      },
+    });
+    throw new AppError(
+      403,
+      "CLEAR_DISABLED",
+      "Clears that destroy invoices are disabled in production. Use a safe preset instead.",
+    );
   }
 
   const nowMs = Date.now();

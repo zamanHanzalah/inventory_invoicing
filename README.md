@@ -15,8 +15,8 @@ npm run dev        # http://localhost:8080 — UI + API in one process
 
 - Data lives in a **MySQL database** (e.g. the MySQL database on your Hostinger plan). Configure it in `.env` (git-ignored; see `.env` in the project root):
   `DB_HOST`, `DB_PORT` (default `3306`), `DB_USER`, `DB_PASSWORD`, `DB_NAME`, and optionally `DB_SSL=true`.
-- On first run against an empty database the schema is created and seeded with demo data (1 supplier, 1 customer, 1 shipment, 3 phone models, 12 IMEIs and one draft order) and an admin account with a **random one-time password** printed once to the server console. The UI shows a banner until the password is changed.
-- **`SESSION_SECRET`** signs the session cookie. Put it in `.env`. Without it the server falls back to a random per-process secret and reports `ephemeral` on the Settings screen.
+- On first run against an empty database the schema is created and seeded with demo data (1 supplier, 1 customer, 1 shipment, 3 phone models, 12 IMEIs and one draft order) and an admin account with a **random one-time password**. Set `BOOTSTRAP_ADMIN_PASSWORD` to supply it yourself, otherwise it is written to `~/.ledger-admin-password` (mode `0600`, override with `ADMIN_PASSWORD_FILE`) — never to the server log. The UI shows a banner until the password is changed.
+- **`SESSION_SECRET`** signs the session cookie. Put it in `.env`. It is **required in production**: the server refuses to boot when it is missing or shorter than 16 characters (`openssl rand -hex 32`). In development it falls back to a random per-process secret and reports `ephemeral` on the Settings screen.
 - Requires **MySQL 8.0.16+** (or a recent MariaDB) for `CHECK` constraints.
 
 > In development the API is mounted by a Vite plugin (`server/api/plugin.ts`), so the dev server serves UI + API on one port. For production `npm run build` produces the static UI (`dist/`) **and** a bundled Express server (`server.js`); `npm start` runs that server on `PORT` (default `3000`) — it serves the built UI and mounts the same `/api` routes, so the whole app is a single Node process you can host on Hostinger (Node.js app) pointing at the Hostinger MySQL database.
@@ -35,14 +35,15 @@ npm run dev        # http://localhost:8080 — UI + API in one process
 ### Deploying on Hostinger
 
 1. Create a MySQL database and user in hPanel and note the host, port, database name, user and password.
-2. Set the environment variables for the Node.js app: `DB_HOST`, `DB_PORT`, `DB_USER`, `DB_PASSWORD`, `DB_NAME`, `SESSION_SECRET`, `APP_ORIGIN` (your public https origin), `PORT` (Hostinger usually passes it), and `NODE_ENV=production`.
+2. Set the environment variables for the Node.js app: `DB_HOST`, `DB_PORT`, `DB_USER`, `DB_PASSWORD`, `DB_NAME`, `SESSION_SECRET` (required, ≥16 chars — generate with `openssl rand -hex 32`), `APP_ORIGIN` (your public https origin), `PORT` (Hostinger usually passes it), `TRUST_PROXY=1` (so `req.ip` is the real client IP behind Hostinger's proxy for the per-IP login limit and audit rows), and `NODE_ENV=production`. Optionally `BOOTSTRAP_ADMIN_PASSWORD` to choose the initial admin password instead of having it written to a file.
 3. Build (`npm run build`) and start with `npm start` (or `npm install && npm run build && npm start` as the startup command).
-4. On first boot the schema, triggers, demo data and the initial admin (one-time password printed to the app log) are created in the empty database.
+4. On first boot the schema, triggers, demo data and the initial admin are created in the empty database. The one-time admin password is written to `~/.ledger-admin-password` (or taken from `BOOTSTRAP_ADMIN_PASSWORD`) — read it, sign in, choose a new password, then delete the file (or remove the env var).
+5. Security headers (`CSP`, `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`, `Referrer-Policy`, HSTS on HTTPS) are set by the server for both the API and the static bundle.
 
 ## Authentication, roles & audit
 
 - **Login:** username + password; passwords are stored as bcrypt hashes only. Successful sign-in sets a signed HttpOnly `SameSite=Lax` cookie (`ledger_session`, HMAC-SHA256 payload with user id, issue/expiry times and a password-hash fingerprint so password changes invalidate old sessions).
-- Repeated failed logins are rate-limited (5 failures per username + IP per 15 minutes → 429) and logged.
+- Repeated failed logins are rate-limited (5 failures per username, 20 per IP, per 15 minutes → 429) and logged. The per-username lockout is the primary defense and applies regardless of IP; the counters live in process memory, so a restart clears them.
 - Generic login failure message: `Invalid username or password.`
 - **Roles:**
   - `admin` — everything a manager can do, **plus** the admin-only **Database** console (`/database`, `/api/admin/database/*`): inspect every table and safely clear operational data. Managers and employees get `403` from all database endpoints.
@@ -187,6 +188,8 @@ All routes except `/health` and `/auth/login` require a signed-in session. `M` =
 Only admins can open `/database`. It lists all 11 application tables with row counts, previews rows read-only (paginated, redacting password hashes), and offers clears: presets **Clear packing queue**, **Clear unused stock & records**, **Safe operational reset** and **Wipe all testing data**, plus per-table clears. Every action requires typing `CLEAR DATA`, re-entering the admin password, and logs an audit row. Protected data is never cleared: `users`, `audit_logs` and `order_items` are inspect-only, the safe presets skip invoiced orders and the records needed to render their invoices, sold IMEIs are preserved, and only in-stock IMEIs not tied to a requested order line are deleted. Presets compose child-first, FK-safe transactions and report `cleared` / `skipped` counts. **Wipe all testing data** (and per-table clears of `orders`, `invoices`, `customers`) hard-deletes invoice rows: because `DROP TRIGGER` implicitly commits in MySQL, the invoice triggers are dropped before the transaction and re-created afterwards; an append-only snapshot of the destroyed invoices is written to `audit_logs`.
 
 Errors are uniform: `{ "error": { "code", "message", "field"?, "fields"? } }`. Validation schemas live in `src/lib/validation.ts` and are imported by both the API and the forms so the rules cannot drift. All SQL goes through Drizzle (parameterised) — no string-concatenated user input. Mutations write to `audit_logs`.
+
+Note: because a trigger-dropping clear momentarily leaves the invoice triggers absent, those clears (`wipe_all`, and per-table clears of `orders` / `invoices` / `customers`) are refused in production (`NODE_ENV=production` → `403 CLEAR_DISABLED`); the safe presets remain available.
 
 ## Project layout
 

@@ -35,8 +35,11 @@ Available packages and libraries:
 
 ## Auth, roles & audit
 
-- Passwords are hashed with `bcryptjs` — never store or log plaintext passwords.
-- Sessions use a signed HttpOnly `SameSite=Lax` cookie (`ledger_session`), `Secure` by default (loopback HTTP dev / `SESSION_COOKIE_SECURE=false` are the only opt-outs); `SESSION_SECRET` comes from `.env` via `vite.config.ts` (ephemeral random fallback). The role is always loaded from the database, never trusted from the client.
+- Passwords are hashed with `bcryptjs` — never store or log plaintext passwords. Temporary passwords (`must_change_password`) expire after 72h (`TEMP_PASSWORD_TTL_MS` in `server/api/middleware/auth.ts`) and must differ from the current one on change.
+- Sessions use a signed HttpOnly `SameSite=Lax` cookie (`ledger_session`), `Secure` by default (loopback HTTP dev / `SESSION_COOKIE_SECURE=false` are the only opt-outs); `SESSION_SECRET` comes from `.env` via `vite.config.ts` — required (≥16 chars) in production (server refuses to boot), random per-process fallback in dev only. The role is always loaded from the database, never trusted from the client.
+- `applySecurityHeaders` in `server/api/app.ts` is mounted on both the API app and `server/index.ts` (CSP without remote origins, `nosniff`, `X-Frame-Options: DENY`, `Referrer-Policy`, HSTS on HTTPS).
+- The initial admin password is never logged: it comes from `BOOTSTRAP_ADMIN_PASSWORD` or is written 0600 to `~/.ledger-admin-password`.
+- Trigger-dropping database clears (`wipe_all`, per-table clears of `orders`/`invoices`/`customers`) are refused when `NODE_ENV=production` (`403 CLEAR_DISABLED`).
 - CSRF: `server/api/middleware/csrf.ts` requires a mutating request to present an `Origin`/`Referer` whose host matches the allowlist from `APP_ORIGIN` (comma-separated; falls back to the request `Host` in dev). `X-Forwarded-Host` is never trusted, and a missing Origin/Referer is rejected on mutations. Bodies must be `application/json`.
 - Login rate limiting keys per-account and per-IP separately; a successful login clears only its own account bucket, never the shared per-IP bucket (so spraying can't be reset by a spare valid login).
 - Audit log detail is admin-only: `GET /audit-logs` redacts IMEIs and counterparty names from `details` for managers (response-only; stored rows stay append-only/full).

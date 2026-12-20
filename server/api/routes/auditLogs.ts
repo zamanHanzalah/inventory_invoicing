@@ -24,10 +24,10 @@ export const auditLogsRouter = Router();
  * "modelName", "phoneModelName", ...) rather than by an exact allowlist.
  */
 const PII_KEY_PATTERN =
-  /(name|imei|email|phone|contact|address|username|password|secret|token)/i;
+  /(name|imei|email|phone|contact|address|username|password|secret|token|customer|supplier|notes?$)/i;
 
 /** Any 15-digit run is an IMEI and is redacted wherever it appears. */
-const IMEI_VALUE_PATTERN = /^[0-9]{15}$/;
+const IMEI_EMBEDDED_PATTERN = /[0-9]{15}/;
 
 function redactEntry(key: string, value: unknown): unknown {
   // A key that can carry PII is always scrubbed, keeping only the key itself
@@ -36,7 +36,7 @@ function redactEntry(key: string, value: unknown): unknown {
     if (Array.isArray(value)) return value.map(() => "[redacted]");
     return "[redacted]";
   }
-  if (typeof value === "string" && IMEI_VALUE_PATTERN.test(value)) {
+  if (typeof value === "string" && IMEI_EMBEDDED_PATTERN.test(value)) {
     return "[redacted]";
   }
   return redactValue(value);
@@ -50,7 +50,7 @@ function redactEntry(key: string, value: unknown): unknown {
 function redactValue(value: unknown): unknown {
   if (Array.isArray(value)) return value.map((entry) => redactValue(entry));
   if (typeof value === "string") {
-    return IMEI_VALUE_PATTERN.test(value) ? "[redacted]" : value;
+    return IMEI_EMBEDDED_PATTERN.test(value) ? "[redacted]" : value;
   }
   if (!value || typeof value !== "object") return value;
 
