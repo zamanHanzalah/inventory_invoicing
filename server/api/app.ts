@@ -35,10 +35,43 @@ function trustProxySetting(): boolean | number | string {
   return Number.isInteger(asNumber) ? asNumber : raw;
 }
 
+/**
+ * Baseline security response headers. The app is a self-hosted single-origin
+ * bundle (Vite builds one JS/CSS bundle, no CDN assets), so a strict CSP with
+ * no remote origins works without breaking anything.
+ */
+export function applySecurityHeaders(
+  req: express.Request,
+  res: express.Response,
+  next: express.NextFunction,
+): void {
+  res.setHeader("X-Content-Type-Options", "nosniff");
+  res.setHeader("X-Frame-Options", "DENY");
+  res.setHeader("Referrer-Policy", "strict-origin-when-cross-origin");
+  res.setHeader("Permissions-Policy", "camera=(), microphone=(), geolocation=()");
+  res.setHeader(
+    "Content-Security-Policy",
+    "default-src 'self'; " +
+      "script-src 'self'; " +
+      "style-src 'self' 'unsafe-inline'; " +
+      "img-src 'self' data:; " +
+      "font-src 'self' data:; " +
+      "connect-src 'self'; " +
+      "frame-ancestors 'none'; " +
+      "base-uri 'self'; " +
+      "form-action 'self'",
+  );
+  if (req.secure || (req.headers["x-forwarded-proto"] ?? "").toString().split(",")[0].trim() === "https") {
+    res.setHeader("Strict-Transport-Security", "max-age=31536000; includeSubDomains");
+  }
+  next();
+}
+
 export function createApiApp() {
   const app = express();
   app.disable("x-powered-by");
   app.set("trust proxy", trustProxySetting());
+  app.use(applySecurityHeaders);
   app.use(express.json({ limit: "512kb" }));
   app.use(csrfGuard);
 

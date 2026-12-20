@@ -8,6 +8,8 @@ export type AuthedUser = {
   role: "admin" | "manager" | "employee";
   /** The account must rotate its password before using the app. */
   mustChangePassword: boolean;
+  /** Session issue time (unix seconds) — used to require a fresh sign-in for destructive actions. */
+  issuedAt: number;
 };
 
 export type AuditInput = {

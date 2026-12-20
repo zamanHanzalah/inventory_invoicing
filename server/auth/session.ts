@@ -15,9 +15,20 @@ let cachedFromEnv = false;
 export function getSessionSecret(): string {
   if (cachedSecret) return cachedSecret;
   const fromEnv = process.env.SESSION_SECRET;
-  if (fromEnv && fromEnv.length >= 16) {
-    cachedSecret = fromEnv;
+  const isProduction = process.env.NODE_ENV === "production";
+  const secretOk = Boolean(fromEnv && fromEnv.length >= 16);
+
+  if (secretOk) {
+    cachedSecret = fromEnv as string;
     cachedFromEnv = true;
+  } else if (isProduction) {
+    // In production an ephemeral secret is a configuration bug: every deploy
+    // would silently sign everyone out, and a weak/absent secret makes forged
+    // session cookies a real guessing surface. Refuse to boot instead.
+    throw new Error(
+      "[auth] SESSION_SECRET must be set to at least 16 characters in production. " +
+        "Generate one with: openssl rand -hex 32",
+    );
   } else {
     console.warn(
       "[auth] SESSION_SECRET is not set — using a random per-process secret. Sessions will reset on restart.",
@@ -105,7 +116,16 @@ export function readCookie(req: Request, name: string): string | undefined {
     const index = part.indexOf("=");
     if (index === -1) continue;
     const key = part.slice(0, index).trim();
-    if (key === name) return decodeURIComponent(part.slice(index + 1).trim());
+    if (key !== name) continue;
+    const rawValue = part.slice(index + 1).trim();
+    // A malformed percent-escape (e.g. a truncated cookie from another app on
+    // the same host, or an attacker-chosen value) must not throw — that would
+    // turn every request into a 500 instead of "not signed in".
+    try {
+      return decodeURIComponent(rawValue);
+    } catch {
+      return undefined;
+    }
   }
   return undefined;
 }

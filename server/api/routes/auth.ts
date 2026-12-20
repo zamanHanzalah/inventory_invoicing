@@ -35,6 +35,13 @@ const MAX_IP_ATTEMPTS = 20;
 const WINDOW_MS = 15 * 60 * 1000;
 const MAX_TRACKED_KEYS = 10_000;
 
+/**
+ * Backoff after a username has exhausted its attempts: the next allowed try
+ * is pushed out each time another failure arrives, so a persistent guesser
+ * faces an ever-longer wait instead of a clean 15-minute window.
+ */
+const LOCKOUT_PENALTY_MS = 15 * 60 * 1000;
+
 type Attempt = { count: number; resetAt: number };
 const attempts = new Map<string, Attempt>();
 const lastPruneAt = { value: 0 };
@@ -59,13 +66,15 @@ function isLimited(key: string, limit: number, nowMs: number): boolean {
   return Boolean(entry && entry.resetAt > nowMs && entry.count >= limit);
 }
 
-function recordFailure(key: string, nowMs: number): void {
+function recordFailure(key: string, nowMs: number, limit: number): void {
   const entry = attempts.get(key);
   const fresh = !entry || entry.resetAt <= nowMs;
-  attempts.set(key, {
-    count: fresh ? 1 : entry.count + 1,
-    resetAt: fresh ? nowMs + WINDOW_MS : entry.resetAt,
-  });
+  const nextCount = fresh ? 1 : entry.count + 1;
+  // Once the limit is reached the window is extended on every further failure,
+  // so an attacker cannot sit at "one attempt away" by waiting out the window.
+  let resetAt = fresh ? nowMs + WINDOW_MS : entry.resetAt;
+  if (nextCount > limit) resetAt = nowMs + LOCKOUT_PENALTY_MS;
+  attempts.set(key, { count: nextCount, resetAt });
   pruneExpired(nowMs);
 }
 
@@ -136,8 +145,8 @@ authRouter.post("/auth/login", async (req, res) => {
   );
 
   if (!user || !passwordOk || !user.isActive) {
-    recordFailure(userKey, nowMs);
-    recordFailure(ipKey, nowMs);
+    recordFailure(userKey, nowMs, MAX_ATTEMPTS);
+    recordFailure(ipKey, nowMs, MAX_IP_ATTEMPTS);
     // The audit reason is recorded for operators, never surfaced to the caller
     // — the response is identical for unknown user, wrong password and
     // inactive account, so the login endpoint cannot be used to enumerate
@@ -205,6 +214,15 @@ authRouter.post("/auth/change-password", requireSession, async (req, res) => {
 
   if (!verifyPassword(input.currentPassword, user.passwordHash)) {
     throw badRequest("Current password is incorrect.", "currentPassword");
+  }
+
+  // The one-time password must actually be replaced — re-typing the same
+  // string would clear the rotation flag without changing the credential.
+  if (verifyPassword(input.newPassword, user.passwordHash)) {
+    throw badRequest(
+      "Choose a password that is different from your current one.",
+      "newPassword",
+    );
   }
 
   const nowIso = new Date().toISOString();

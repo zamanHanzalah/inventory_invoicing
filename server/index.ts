@@ -2,8 +2,9 @@ import "dotenv/config";
 import fs from "node:fs";
 import path from "node:path";
 import express from "express";
-import { createApiApp } from "./api/app";
+import { applySecurityHeaders, createApiApp } from "./api/app";
 import { ensureDatabase } from "./db/client";
+import { getSessionSecret } from "./auth/session";
 
 /**
  * Production server entry (Hostinger Web App / any Node host).
@@ -15,10 +16,16 @@ import { ensureDatabase } from "./db/client";
 const PORT = Number(process.env.PORT) || 3000;
 
 async function main(): Promise<void> {
+  // Fail fast in production when the session signing key is missing or too
+  // short — getSessionSecret() throws for NODE_ENV=production, and doing it
+  // here means the process exits before it ever binds a port.
+  getSessionSecret();
+
   await ensureDatabase();
 
   const app = express();
   app.disable("x-powered-by");
+  app.use(applySecurityHeaders);
 
   app.use("/api", createApiApp());
 

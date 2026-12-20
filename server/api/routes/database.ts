@@ -197,6 +197,12 @@ let lastClearAt = 0;
 const CLEAR_COOLDOWN_MS = 2000;
 
 /**
+ * A destructive clear requires a session issued within this window, so a
+ * stolen or lingering cookie cannot wipe the database without a fresh sign-in.
+ */
+const CLEAR_REAUTH_WINDOW_SECONDS = 30 * 60;
+
+/**
  * Clears that destroy invoice rows have to drop the `invoices` immutability
  * triggers first. `DROP TRIGGER` causes an implicit commit in MySQL, so the
  * triggers are dropped *before* the delete transaction and recreated in a
@@ -836,6 +842,23 @@ databaseRouter.post("/admin/database/clear", async (req, res) => {
       details: { reason: "clear_password_mismatch", target: input.target },
     });
     throw badRequest("That password is incorrect.", "password");
+  }
+
+  // A destructive clear is the one action that can erase the business data, so
+  // it also requires a freshly-signed-in session. A cookie stolen hours ago
+  // (or left behind on a shared machine) cannot wipe the database on its own.
+  const sessionAgeSeconds = Math.floor(Date.now() / 1000) - actor.issuedAt;
+  if (sessionAgeSeconds > CLEAR_REAUTH_WINDOW_SECONDS) {
+    logPermissionDenied(req, {
+      entityType: "database",
+      entityId: null,
+      details: { reason: "clear_stale_session", target: input.target },
+    });
+    throw new AppError(
+      401,
+      "REAUTH_REQUIRED",
+      "For this action, sign in again so the session is fresh, then retry.",
+    );
   }
 
   let needsTriggerDrop = false;

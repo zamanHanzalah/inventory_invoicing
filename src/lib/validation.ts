@@ -98,10 +98,37 @@ export type LoginFormValues = z.infer<typeof loginFormSchema>;
 
 export const loginInputSchema = loginFormSchema;
 
+/**
+ * A short blocklist of the most-guessed passwords. Length alone is not enough:
+ * "password1" and "12345678" pass an 8-character rule and are tried first.
+ */
+const COMMON_PASSWORDS = new Set([
+  "password",
+  "password1",
+  "password123",
+  "passw0rd",
+  "12345678",
+  "123456789",
+  "1234567890",
+  "qwertyui",
+  "qwerty123",
+  "iloveyou",
+  "admin123",
+  "welcome1",
+  "letmein1",
+  "abc12345",
+  "changeme",
+  "changeme1",
+]);
+
 export const passwordSchema = z
   .string()
   .min(MIN_PASSWORD_LENGTH, `Password must be at least ${MIN_PASSWORD_LENGTH} characters.`)
-  .max(72, "Password must be 72 characters or fewer.");
+  .max(72, "Password must be 72 characters or fewer.")
+  .refine(
+    (value) => !COMMON_PASSWORDS.has(value.trim().toLowerCase()),
+    "That password is too common. Choose a less predictable one.",
+  );
 
 export const changePasswordFormSchema = z
   .object({

@@ -46,6 +46,7 @@ export async function resolveSessionUser(req: Request): Promise<AuthedUser | nul
     username: user.username,
     role: user.role as AuthedUser["role"],
     mustChangePassword: Boolean(user.mustChangePassword),
+    issuedAt: payload.iat,
   };
 }
 
