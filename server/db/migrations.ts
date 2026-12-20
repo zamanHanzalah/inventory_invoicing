@@ -174,7 +174,8 @@ const TABLE_STATEMENTS: string[] = [
     KEY inventory_items_shipment_idx (shipment_id),
     CONSTRAINT inventory_items_imei_format CHECK (char_length(imei) = 15 AND imei REGEXP '^[0-9]{15}$'),
     CONSTRAINT inventory_items_status_valid CHECK (status IN ('in_stock','sold')),
-    CONSTRAINT inventory_items_status_consistency CHECK ((status = 'in_stock' AND order_id IS NULL) OR (status = 'sold' AND order_id IS NOT NULL)),
+    -- MariaDB does not allow a column used in a foreign key inside a CHECK
+    -- constraint, so status/order consistency is enforced by triggers below.
     CONSTRAINT inventory_items_model_fk FOREIGN KEY (phone_model_id) REFERENCES phone_models (id) ON DELETE RESTRICT ON UPDATE CASCADE,
     CONSTRAINT inventory_items_shipment_fk FOREIGN KEY (shipment_id) REFERENCES shipments (id) ON DELETE SET NULL ON UPDATE CASCADE,
     CONSTRAINT inventory_items_order_fk FOREIGN KEY (order_id) REFERENCES orders (id) ON DELETE SET NULL ON UPDATE CASCADE
@@ -215,7 +216,20 @@ const TABLE_STATEMENTS: string[] = [
 
 type TriggerDefinition = { name: string; table: string; sql: string };
 
+const STOCK_CONSISTENCY_MESSAGE =
+  "inventory_items status/order consistency violated";
+
 const TRIGGERS: TriggerDefinition[] = [
+  {
+    name: "inventory_items_consistency_insert",
+    table: "inventory_items",
+    sql: `CREATE TRIGGER inventory_items_consistency_insert BEFORE INSERT ON inventory_items FOR EACH ROW BEGIN IF NOT ((NEW.status = 'in_stock' AND NEW.order_id IS NULL) OR (NEW.status = 'sold' AND NEW.order_id IS NOT NULL)) THEN SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = '${STOCK_CONSISTENCY_MESSAGE}'; END IF; END`,
+  },
+  {
+    name: "inventory_items_consistency_update",
+    table: "inventory_items",
+    sql: `CREATE TRIGGER inventory_items_consistency_update BEFORE UPDATE ON inventory_items FOR EACH ROW BEGIN IF NOT ((NEW.status = 'in_stock' AND NEW.order_id IS NULL) OR (NEW.status = 'sold' AND NEW.order_id IS NOT NULL)) THEN SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = '${STOCK_CONSISTENCY_MESSAGE}'; END IF; END`,
+  },
   {
     name: "invoices_no_update",
     table: "invoices",
