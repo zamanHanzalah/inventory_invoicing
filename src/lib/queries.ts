@@ -1051,6 +1051,18 @@ export function useResetUserPassword() {
   });
 }
 
+export function useDeleteAllUsers() {
+  const invalidate = useInvalidateAll();
+  return useMutation({
+    mutationFn: () =>
+      apiFetch<{ ok: true; deleted: number; deletedUsernames: string[] }>(
+        "/users",
+        { method: "DELETE" },
+      ),
+    onSuccess: invalidate,
+  });
+}
+
 /* --------------------------------------------------------------- audit logs */
 
 export function useAuditLogs(filters: AuditFilters = {}, enabled = true) {

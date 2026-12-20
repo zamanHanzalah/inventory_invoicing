@@ -1,7 +1,9 @@
 import { Router, type Request } from "express";
-import { and, asc, desc, eq, sql } from "drizzle-orm";
-import { db } from "../../db/client";
+import { and, asc, desc, eq, ne, sql } from "drizzle-orm";
+import { db, pool } from "../../db/client";
 import { users } from "../../db/schema";
+import { dropUserReferenceTriggers, ensureTriggers } from "../../db/migrations";
+import { withTriggerLock } from "../triggerLock";
 import {
   MESSAGES,
   USER_ROLES,
@@ -14,6 +16,7 @@ import { logAudit, logPermissionDenied } from "../audit";
 import {
   currentUser,
   getActor,
+  requireAdmin,
   requireAuth,
   requireManager,
 } from "../middleware/auth";
@@ -266,4 +269,95 @@ usersRouter.post("/users/:id/password", async (req, res) => {
     details: { username: target.username, role: target.role },
   });
   res.json({ ok: true });
+});
+
+/**
+ * Deletes every account except the main `admin` user. Admin-only and
+ * destructive: the `admin` account (matched case-insensitively) and the
+ * caller's own account are always kept.
+ *
+ * `audit_logs.user_id` and `invoices.created_by` reference `users` with
+ * `ON DELETE SET NULL`, but their BEFORE UPDATE triggers would reject the
+ * cascade UPDATE. The update triggers are dropped for the duration of the
+ * delete and restored in a `finally`; the protected rows themselves are never
+ * deleted or rewritten, only their user reference is nulled.
+ */
+usersRouter.delete("/users", requireAdmin, async (req, res) => {
+  const actor = currentUser(req);
+
+  const keep = await db
+    .select({ id: users.id, username: users.username })
+    .from(users)
+    .where(sql`lower(${users.username}) = 'admin'`);
+  const adminUser = keep[0];
+  const keepIds = new Set<number>([actor.id]);
+  if (adminUser) keepIds.add(adminUser.id);
+
+  const doomed = await db
+    .select({ id: users.id, username: users.username, role: users.role })
+    .from(users)
+    .where(
+      keepIds.size > 0
+        ? and(...[...keepIds].map((id) => ne(users.id, id)))
+        : undefined,
+    );
+
+  if (doomed.length === 0) {
+    res.json({ ok: true, deleted: 0, deletedUsernames: [] });
+    return;
+  }
+
+  const deleted = await withTriggerLock(async () => {
+    const connection = await pool.getConnection();
+    let affected = 0;
+    try {
+      const client = connection as unknown as {
+        query: (sqlText: string, params?: unknown[]) => Promise<[unknown, unknown]>;
+      };
+      await dropUserReferenceTriggers(client);
+      try {
+        await connection.beginTransaction();
+        const doomedIds = doomed.map((row) => row.id);
+        const placeholders = doomedIds.map(() => "?").join(", ");
+        const [result] = await client.query(
+          `DELETE FROM users WHERE id IN (${placeholders})`,
+          doomedIds,
+        );
+        affected = Number(
+          (result as { affectedRows?: number } | undefined)?.affectedRows ?? 0,
+        );
+        await connection.commit();
+      } catch (error) {
+        try {
+          await connection.rollback();
+        } catch (rollbackError) {
+          console.error("[api] rollback failed:", rollbackError);
+        }
+        throw error;
+      } finally {
+        await ensureTriggers(client);
+      }
+    } finally {
+      connection.release();
+    }
+    return affected;
+  });
+
+  void logAudit({
+    userId: actor.id,
+    action: "user.delete_all",
+    entityType: "user",
+    entityId: null,
+    details: {
+      deleted,
+      deletedUsernames: doomed.map((row) => row.username),
+      kept: adminUser ? [adminUser.username] : [],
+    },
+  });
+
+  res.json({
+    ok: true,
+    deleted,
+    deletedUsernames: doomed.map((row) => row.username),
+  });
 });

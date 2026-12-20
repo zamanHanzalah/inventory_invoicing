@@ -79,6 +79,7 @@ const ACTION_OPTIONS = [
   "user.role_change",
   "user.password_reset",
   "user.password_change",
+  "user.delete_all",
 ];
 
 const ENTITY_OPTIONS: Array<{ value: string; label: string }> = [

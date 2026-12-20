@@ -270,6 +270,14 @@ const TRIGGERS: TriggerDefinition[] = [
 
 const INVOICE_TRIGGER_NAMES = ["invoices_no_update", "invoices_no_delete"];
 
+/**
+ * The `BEFORE UPDATE` triggers on `audit_logs` and `invoices` block the
+ * `ON DELETE SET NULL` cascade that fires when a referenced `users` row is
+ * deleted. Dropping just these two lets the cascade null the reference
+ * without deleting or rewriting the protected rows themselves.
+ */
+const USER_REFERENCE_TRIGGER_NAMES = ["audit_logs_no_update", "invoices_no_update"];
+
 /** Names of the triggers that currently exist in this database. */
 async function existingTriggerNames(client: SqlClient): Promise<Set<string>> {
   const [rows] = await client.query(
@@ -303,6 +311,17 @@ export async function ensureTriggers(client: SqlClient): Promise<void> {
  */
 export async function dropInvoiceTriggers(client: SqlClient): Promise<void> {
   for (const name of INVOICE_TRIGGER_NAMES) {
+    await client.query(`DROP TRIGGER IF EXISTS ${name}`);
+  }
+}
+
+/**
+ * Drops the `BEFORE UPDATE` triggers that would block a `users` delete's
+ * `SET NULL` cascade. Like `dropInvoiceTriggers`, `DROP TRIGGER` implicitly
+ * commits, so callers drop, delete, then call `ensureTriggers` in a `finally`.
+ */
+export async function dropUserReferenceTriggers(client: SqlClient): Promise<void> {
+  for (const name of USER_REFERENCE_TRIGGER_NAMES) {
     await client.query(`DROP TRIGGER IF EXISTS ${name}`);
   }
 }

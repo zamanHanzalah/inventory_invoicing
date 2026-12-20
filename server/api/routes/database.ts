@@ -10,6 +10,7 @@ import {
 } from "../../../src/lib/validation";
 import { AppError, badRequest, notFound, parseBody } from "../errors";
 import { logAudit, logPermissionDenied } from "../audit";
+import { withTriggerLock } from "../triggerLock";
 import { currentUser, requireAdmin, requireAuth } from "../middleware/auth";
 import { firstString, parseListQuery } from "../query";
 import { verifyPassword } from "../../auth/passwords";
@@ -239,17 +240,9 @@ function triggerDroppingClearsAllowed(): boolean {
 /**
  * Serialises clears in this process: two clears must never interleave, or one
  * could re-create the triggers while the other is still deleting invoices.
+ * Shared with the user purge so their trigger drops cannot overlap either.
  */
-let clearQueue: Promise<unknown> = Promise.resolve();
-
-function withClearLock<T>(fn: () => Promise<T>): Promise<T> {
-  const run = clearQueue.then(fn, fn);
-  clearQueue = run.then(
-    () => undefined,
-    () => undefined,
-  );
-  return run;
-}
+const withClearLock = withTriggerLock;
 
 function quoteIdent(name: string): string {
   return `\`${name.replace(/`/g, "``")}\``;

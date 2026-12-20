@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { useForm } from "react-hook-form";
 import { zodResolver } from "@hookform/resolvers/zod";
-import { Loader2, Pencil, Plus, UserCog } from "lucide-react";
+import { Loader2, Pencil, Plus, Trash2, UserCog } from "lucide-react";
 import { toast } from "sonner";
 import { PageHeader } from "@/components/PageHeader";
 import { EmptyState } from "@/components/EmptyState";
@@ -41,6 +41,7 @@ import { ApiError } from "@/lib/api";
 import { useAuth } from "@/lib/auth";
 import {
   useCreateUser,
+  useDeleteAllUsers,
   useResetUserPassword,
   useUpdateUser,
   useUsers,
@@ -481,6 +482,88 @@ function EditUserDialog({
   );
 }
 
+function DeleteAllUsersDialog({
+  open,
+  onOpenChange,
+}: {
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
+}) {
+  const deleteAll = useDeleteAllUsers();
+  const [pending, setPending] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (open) {
+      setError(null);
+      setPending(false);
+    }
+  }, [open]);
+
+  const handleDelete = async () => {
+    setPending(true);
+    setError(null);
+    try {
+      const result = await deleteAll.mutateAsync();
+      toast.success(
+        result.deleted > 0
+          ? `Deleted ${result.deleted} user${result.deleted === 1 ? "" : "s"}. The admin account was kept.`
+          : "No other users to delete.",
+      );
+      onOpenChange(false);
+    } catch (err) {
+      setError(
+        err instanceof ApiError ? err.message : "Could not delete the users. Try again.",
+      );
+    } finally {
+      setPending(false);
+    }
+  };
+
+  return (
+    <Dialog open={open} onOpenChange={onOpenChange}>
+      <DialogContent className="rounded-3xl border-border/80 sm:max-w-md">
+        <DialogHeader className="text-left">
+          <p className="eyebrow text-destructive">Danger zone</p>
+          <DialogTitle className="font-display text-2xl tracking-tight">
+            Delete all users except admin?
+          </DialogTitle>
+          <DialogDescription className="text-[15px]">
+            Every account except the main <span className="font-medium">admin</span> user
+            (and your own) will be permanently deleted. This cannot be undone.
+          </DialogDescription>
+        </DialogHeader>
+        {error ? (
+          <p className="mt-2 rounded-2xl border border-destructive/30 bg-destructive/10 px-4 py-2.5 text-[13px] text-destructive">
+            {error}
+          </p>
+        ) : null}
+        <div className="mt-4 flex flex-col-reverse gap-2 sm:flex-row sm:justify-end">
+          <Button
+            type="button"
+            variant="outline"
+            className="h-11 rounded-2xl px-5"
+            onClick={() => onOpenChange(false)}
+            disabled={pending}
+          >
+            Cancel
+          </Button>
+          <Button
+            type="button"
+            variant="destructive"
+            className="h-11 rounded-2xl px-5"
+            onClick={handleDelete}
+            disabled={pending}
+          >
+            {pending ? <Loader2 className="h-4 w-4 animate-spin" /> : <Trash2 className="h-4 w-4" />}
+            Delete users
+          </Button>
+        </div>
+      </DialogContent>
+    </Dialog>
+  );
+}
+
 export default function Users() {
   const { user: currentUser } = useAuth();
   const [search, setSearch] = useState("");
@@ -494,6 +577,8 @@ export default function Users() {
   });
   const [createOpen, setCreateOpen] = useState(false);
   const [editing, setEditing] = useState<UserRow | null>(null);
+  const [deleteAllOpen, setDeleteAllOpen] = useState(false);
+  const isAdmin = currentUser?.role === "admin";
 
   useEffect(() => {
     setPage(1);
@@ -526,13 +611,25 @@ export default function Users() {
         title="Users & accounts"
         description="Sign-in accounts for your team. Roles decide which screens and actions each person can access."
         actions={
-          <Button
-            onClick={() => setCreateOpen(true)}
-            className="h-11 rounded-2xl px-5 font-medium"
-          >
-            <Plus className="h-4 w-4" />
-            New user
-          </Button>
+          <div className="flex flex-wrap items-center gap-2">
+            {isAdmin ? (
+              <Button
+                variant="outline"
+                onClick={() => setDeleteAllOpen(true)}
+                className="h-11 rounded-2xl px-5 font-medium text-destructive hover:text-destructive"
+              >
+                <Trash2 className="h-4 w-4" />
+                Delete other users
+              </Button>
+            ) : null}
+            <Button
+              onClick={() => setCreateOpen(true)}
+              className="h-11 rounded-2xl px-5 font-medium"
+            >
+              <Plus className="h-4 w-4" />
+              New user
+            </Button>
+          </div>
         }
       />
 
@@ -726,6 +823,9 @@ export default function Users() {
         currentUserId={currentUser?.id}
         currentRole={currentUser?.role}
       />
+      {isAdmin ? (
+        <DeleteAllUsersDialog open={deleteAllOpen} onOpenChange={setDeleteAllOpen} />
+      ) : null}
     </div>
   );
 }
