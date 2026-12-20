@@ -1,6 +1,7 @@
 import type { Plugin } from "vite";
 import { ensureDatabase } from "../db/client";
 import { createApiApp } from "./app";
+import { startBackupScheduler } from "./backups";
 
 /**
  * DEV ONLY: mounts the Express API on the Vite dev server at /api, so the whole
@@ -17,6 +18,7 @@ export function apiPlugin(): Plugin {
     async configureServer(server) {
       try {
         await ensureDatabase();
+        startBackupScheduler();
         console.log("[ledger] MySQL database ready");
       } catch (error) {
         console.error("[ledger] Database initialisation failed:", error);

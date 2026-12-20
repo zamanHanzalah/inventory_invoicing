@@ -46,7 +46,7 @@ npm run dev        # http://localhost:8080 — UI + API in one process
 - Repeated failed logins are rate-limited (5 failures per username, 20 per IP, per 15 minutes → 429) and logged. The per-username lockout is the primary defense and applies regardless of IP; the counters live in process memory, so a restart clears them.
 - Generic login failure message: `Invalid username or password.`
 - **Roles:**
-  - `admin` — everything a manager can do, **plus** the admin-only **Database** console (`/database`, `/api/admin/database/*`): inspect every table and safely clear operational data. Managers and employees get `403` from all database endpoints.
+  - `admin` — everything a manager can do, **plus** the admin-only **Database** console (`/database`, `/api/admin/database/*`): inspect every table, safely clear operational data, and manage **Backups** (`/database/backups`). Managers and employees get `403` from all database endpoints.
   - `manager` — full operational access: **Inventory** (Shipments, Inventory), **Sales** (Orders management, Packing, Invoices), **Contacts** (Customers, Suppliers) and **Administration** (Users, Audit Logs, Settings). Managers create shipments, add phone types inline while receiving (shared catalogue, no selling price on shipments), complete or re-activate shipments, create orders by picking only the customer, review the scanned phones and set a manual selling price per scanned phone type, mark orders packed, and generate invoices. The manager dashboard shows a **Pending Orders** to-do list (packed orders awaiting invoicing + draft orders awaiting scans or pricing).
   - `employee` — **Dashboard** (limited work summary: units in stock, active shipments, draft orders to pack), **Active Shipments** (single/bulk IMEI intake on active shipments only), **Inventory Search** (read-only, no prices/supplier/order data) and **Packing** (scan all the IMEIs for a draft order — any in-stock phone type, any quantity — and remove mis-scans; packing itself is a manager action). Employees cannot access Orders management, Invoices, Customers, Suppliers, Users, Audit Logs, Settings or Database — on the UI or the API. Employee responses are sanitized: no selling prices, totals, invoice data, customer contact details or supplier identities.
 - **Navigation:** role-specific. Employees see Dashboard → Inventory group (**Active Shipments**, **Inventory Search**) → standalone **Packing**. Managers see Dashboard → Inventory → Sales → Contacts → Administration groups. Admins see the same as managers plus a **Database** item at the bottom. A categorized, collapsible deep-teal sidebar on desktop (collapsed state remembered in `localStorage`) and a hamburger-driven Sheet drawer on mobile. Forbidden links/categories are hidden per role.
@@ -185,11 +185,22 @@ All routes except `/health` and `/auth/login` require a signed-in session. `M` =
 
 ### Admin Database console
 
-Only admins can open `/database`. It lists all 11 application tables with row counts, previews rows read-only (paginated, redacting password hashes), and offers clears: presets **Clear packing queue**, **Clear unused stock & records**, **Safe operational reset** and **Wipe all testing data**, plus per-table clears. Every action requires typing `CLEAR DATA`, re-entering the admin password, and logs an audit row. Protected data is never cleared: `users`, `audit_logs` and `order_items` are inspect-only, the safe presets skip invoiced orders and the records needed to render their invoices, sold IMEIs are preserved, and only in-stock IMEIs not tied to a requested order line are deleted. Presets compose child-first, FK-safe transactions and report `cleared` / `skipped` counts. **Wipe all testing data** (and per-table clears of `orders`, `invoices`, `customers`) hard-deletes invoice rows: because `DROP TRIGGER` implicitly commits in MySQL, the invoice triggers are dropped before the transaction and re-created afterwards; an append-only snapshot of the destroyed invoices is written to `audit_logs`.
+Only admins can open `/database`. It lists all 12 application tables with row counts, previews rows read-only (paginated, redacting password hashes), and offers clears: presets **Clear packing queue**, **Clear unused stock & records**, **Safe operational reset** and **Wipe all testing data**, plus per-table clears. Every action requires typing `CLEAR DATA`, re-entering the admin password, and logs an audit row. Protected data is never cleared: `users`, `audit_logs`, `order_items` and `backups` are inspect-only, the safe presets skip invoiced orders and the records needed to render their invoices, sold IMEIs are preserved, and only in-stock IMEIs not tied to a requested order line are deleted. Presets compose child-first, FK-safe transactions and report `cleared` / `skipped` counts. **Wipe all testing data** (and per-table clears of `orders`, `invoices`, `customers`) hard-deletes invoice rows: because `DROP TRIGGER` implicitly commits in MySQL, the invoice triggers are dropped before the transaction and re-created afterwards; an append-only snapshot of the destroyed invoices is written to `audit_logs`.
 
 Errors are uniform: `{ "error": { "code", "message", "field"?, "fields"? } }`. Validation schemas live in `src/lib/validation.ts` and are imported by both the API and the forms so the rules cannot drift. All SQL goes through Drizzle (parameterised) — no string-concatenated user input. Mutations write to `audit_logs`.
 
 Note: because a trigger-dropping clear momentarily leaves the invoice triggers absent, those clears (`wipe_all`, and per-table clears of `orders` / `invoices` / `customers`) are refused in production (`NODE_ENV=production` → `403 CLEAR_DISABLED`); the safe presets remain available.
+
+### Backups (admin only)
+
+Admins also get a **Backups** page at `/database/backups` (linked from the Database page header and the sidebar). A backup is a JSON snapshot of the business tables — `customers`, `suppliers`, `shipments`, `phone_models`, `shipment_phone_models`, `inventory_items`, `orders`, `order_items`, `invoices` — stored in the `backups` table. `users` and `audit_logs` are deliberately excluded, so a downloaded copy never carries password hashes or the audit trail.
+
+- **Automatic** backups run every 24 hours: the server checks hourly and, on boot, takes a catch-up backup when the newest automatic backup is older than 24h. The newest `BACKUP_RETENTION` automatic backups are kept (env var, default 14); older ones are pruned automatically.
+- **Manual** backups are taken with **Back up now** and can be given an optional name (up to 80 characters).
+- The list can be filtered by **type** (automatic / manual) and by **date range**, and supports search, sorting and pagination.
+- Any backup can be **downloaded** as a `.json` file or **deleted**.
+- Every backup and delete is recorded in the audit log (`backup.create` / `backup.delete`).
+- The `backups` table is protected from the Database console (only its metadata is viewable, never the payload) and is not removed by clear presets.
 
 ## Project layout
 
@@ -207,7 +218,7 @@ src/
   components/            AppShell, ScannerInput, FilterBar/Pagination/SortableHeader, pickers, invoice sheets, ui/*
   lib/                   api client, auth context, React Query hooks, shared validation, formatting
   pages/                 Index, Shipments, ShipmentDetail, Models, Orders, OrderDetail, Packing, OrderPacking,
-                         Invoice, Invoices, Database, Inventory, Customers, Suppliers, Users, AuditLogs,
+                         Invoice, Invoices, Database, Backups, Inventory, Customers, Suppliers, Users, AuditLogs,
                          Settings, Login, ChangePassword
 ```
 

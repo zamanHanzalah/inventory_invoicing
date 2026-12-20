@@ -156,6 +156,22 @@ const DATABASE_TABLES: DatabaseTableMeta[] = [
     lockedReason: "Audit logs are append-only and can never be cleared.",
     viewableColumns: ["id", "user_id", "action", "entity_type", "entity_id", "created_at"],
   },
+  {
+    name: "backups",
+    label: "Backups",
+    clearable: false,
+    lockedReason: "Backups are managed from the Backups page.",
+    // The snapshot payload is never projected here — only its metadata.
+    viewableColumns: [
+      "id",
+      "name",
+      "kind",
+      "row_count",
+      "size_bytes",
+      "created_by",
+      "created_at",
+    ],
+  },
 ];
 
 const TABLE_META = new Map(DATABASE_TABLES.map((table) => [table.name, table]));

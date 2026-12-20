@@ -1,8 +1,10 @@
 import { useMemo, useState } from "react";
+import { Link } from "react-router-dom";
 import {
   AlertTriangle,
   Database as DatabaseIcon,
   Eye,
+  HardDriveDownload,
   Loader2,
   Lock,
   RefreshCw,
@@ -214,6 +216,18 @@ export default function Database() {
         eyebrow="Administration · Admin only"
         title="Database"
         description="Inspect the MySQL tables and clear operational data. Users and audit history are protected and are never deleted; invoiced orders and invoices can be cleared for testing."
+        actions={
+          <Button
+            asChild
+            variant="outline"
+            className="h-11 rounded-2xl border-border bg-card px-4"
+          >
+            <Link to="/database/backups">
+              <HardDriveDownload className="mr-1.5 h-4 w-4" />
+              Backups
+            </Link>
+          </Button>
+        }
       />
 
       <div className="mb-5 flex items-start gap-3 rounded-3xl border border-[hsl(36_80%_70%)] bg-[hsl(36_92%_93%)] p-4 text-[hsl(26_72%_24%)]">

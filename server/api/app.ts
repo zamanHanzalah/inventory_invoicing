@@ -11,6 +11,7 @@ import { ordersRouter } from "./routes/orders";
 import { packingRouter } from "./routes/packing";
 import { invoiceRouter } from "./routes/invoice";
 import { databaseRouter } from "./routes/database";
+import { backupsRouter } from "./routes/backups";
 import { inventoryRouter } from "./routes/inventory";
 import { statsRouter } from "./routes/stats";
 import { reportsRouter } from "./routes/reports";
@@ -118,6 +119,7 @@ export function createApiApp() {
   app.use(statsRouter);
   app.use(reportsRouter);
   app.use(databaseRouter);
+  app.use(backupsRouter);
 
   app.use((_req, res) => {
     res.status(404).json({

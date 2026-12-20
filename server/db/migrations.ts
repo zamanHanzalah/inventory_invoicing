@@ -15,7 +15,7 @@
  */
 
 /** Bumped when the DDL payload changes; reported by /api/health. */
-export const SCHEMA_VERSION = 1;
+export const SCHEMA_VERSION = 2;
 
 export const INVOICES_IMMUTABLE_MESSAGE = "invoices are immutable";
 export const AUDIT_LOGS_APPEND_ONLY_MESSAGE = "audit_logs is append-only";
@@ -212,6 +212,22 @@ const TABLE_STATEMENTS: string[] = [
     CONSTRAINT audit_logs_action_not_empty CHECK (char_length(trim(action)) > 0),
     CONSTRAINT audit_logs_user_fk FOREIGN KEY (user_id) REFERENCES users (id) ON DELETE SET NULL ON UPDATE CASCADE
   ) ${TABLE_CHARSET}`,
+
+  `CREATE TABLE IF NOT EXISTS backups (
+    id int NOT NULL AUTO_INCREMENT,
+    name varchar(80),
+    kind varchar(16) NOT NULL DEFAULT 'manual',
+    payload longtext NOT NULL,
+    row_count int NOT NULL DEFAULT 0,
+    size_bytes int NOT NULL DEFAULT 0,
+    created_by int,
+    created_at varchar(32) NOT NULL,
+    PRIMARY KEY (id),
+    KEY backups_created_at_idx (created_at),
+    KEY backups_kind_idx (kind),
+    CONSTRAINT backups_kind_valid CHECK (kind IN ('automatic','manual')),
+    CONSTRAINT backups_created_by_fk FOREIGN KEY (created_by) REFERENCES users (id) ON DELETE SET NULL ON UPDATE CASCADE
+  ) ${TABLE_CHARSET}`,
 ];
 
 type TriggerDefinition = { name: string; table: string; sql: string };
@@ -315,5 +331,6 @@ export const MYSQL_TABLE_NAMES = [
   "invoices",
   "inventory_items",
   "order_items",
+  "backups",
   "audit_logs",
 ] as const;

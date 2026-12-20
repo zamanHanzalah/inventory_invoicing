@@ -4,6 +4,7 @@ import path from "node:path";
 import express from "express";
 import { applySecurityHeaders, createApiApp } from "./api/app";
 import { ensureDatabase } from "./db/client";
+import { startBackupScheduler } from "./api/backups";
 import { getSessionSecret } from "./auth/session";
 
 /**
@@ -22,6 +23,7 @@ async function main(): Promise<void> {
   getSessionSecret();
 
   await ensureDatabase();
+  startBackupScheduler();
 
   const app = express();
   app.disable("x-powered-by");

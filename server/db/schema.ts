@@ -278,6 +278,35 @@ export const orderItems = mysqlTable(
   ],
 );
 
+/**
+ * Admin-created snapshots of the business data. `payload` is a JSON document of
+ * the business tables only (no `users`, no `audit_logs`), stored so an admin
+ * can download or keep it. Automatic backups are taken every 24 hours and
+ * pruned to the newest few (`BACKUP_RETENTION`).
+ */
+export const backups = mysqlTable(
+  "backups",
+  {
+    id: int("id").autoincrement().primaryKey(),
+    /** Optional admin-supplied label; automatic backups have none. */
+    name: varchar("name", { length: 80 }),
+    kind: varchar("kind", { length: 16 }).notNull().default("manual"),
+    payload: longtext("payload").notNull(),
+    rowCount: int("row_count").notNull().default(0),
+    sizeBytes: int("size_bytes").notNull().default(0),
+    createdBy: int("created_by").references(() => users.id, {
+      onDelete: "set null",
+      onUpdate: "cascade",
+    }),
+    createdAt: varchar("created_at", { length: 32 }).notNull(),
+  },
+  (table) => [
+    index("backups_created_at_idx").on(table.createdAt),
+    index("backups_kind_idx").on(table.kind),
+    check("backups_kind_valid", sql`kind IN ('automatic','manual')`),
+  ],
+);
+
 export const auditLogs = mysqlTable(
   "audit_logs",
   {
@@ -314,6 +343,7 @@ export type OrderItem = typeof orderItems.$inferSelect;
 export type OrderStatus = Order["status"];
 export type Invoice = typeof invoices.$inferSelect;
 export type AuditLog = typeof auditLogs.$inferSelect;
+export type Backup = typeof backups.$inferSelect;
 
 /** The root database handle. */
 export type LedgerDatabase = MySql2Database<LedgerSchema>;
@@ -330,6 +360,7 @@ type LedgerSchema = {
   invoices: typeof invoices;
   inventoryItems: typeof inventoryItems;
   orderItems: typeof orderItems;
+  backups: typeof backups;
   auditLogs: typeof auditLogs;
 };
 

@@ -21,6 +21,7 @@ import Packing from "./pages/Packing";
 import OrderPacking from "./pages/OrderPacking";
 import Invoice from "./pages/Invoice";
 import Database from "./pages/Database";
+import Backups from "./pages/Backups";
 import Inventory from "./pages/Inventory";
 import Customers from "./pages/Customers";
 import Suppliers from "./pages/Suppliers";
@@ -142,6 +143,14 @@ const App = () => (
                 element={
                   <RequireRole roles={["admin"]}>
                     <Database />
+                  </RequireRole>
+                }
+              />
+              <Route
+                path="/database/backups"
+                element={
+                  <RequireRole roles={["admin"]}>
+                    <Backups />
                   </RequireRole>
                 }
               />

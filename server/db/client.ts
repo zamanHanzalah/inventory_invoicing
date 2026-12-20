@@ -3,6 +3,7 @@ import mysql from "mysql2/promise";
 import * as schema from "./schema";
 import { runMigrations, type SqlClient } from "./migrations";
 import { ensureMissingInvoices, seedAdminUser, seedIfEmpty } from "./seed";
+import { ensureAutomaticBackup } from "../api/backups";
 
 /**
  * Shared MySQL connection pool. Credentials come from the server environment
@@ -74,6 +75,8 @@ export function ensureDatabase(): Promise<void> {
       await seedAdminUser(db);
       await ensureMissingInvoices(db);
       await seedIfEmpty(db);
+      // Catch-up on boot: take an automatic backup if the newest is >24h old.
+      await ensureAutomaticBackup();
     })().catch((error) => {
       // Forget the failure so the next call can retry after the cause is fixed.
       ready = null;

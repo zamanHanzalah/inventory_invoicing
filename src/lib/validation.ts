@@ -58,6 +58,14 @@ export const MESSAGES = {
 } as const;
 
 export const CLEAR_DATA_CONFIRMATION = "CLEAR DATA";
+export const BACKUP_NAME_MAX = 80;
+
+/** Optional label for a manual backup (automatic backups have none). */
+export const backupNameSchema = z
+  .string()
+  .trim()
+  .max(BACKUP_NAME_MAX, `Backup name must be ${BACKUP_NAME_MAX} characters or fewer.`)
+  .optional();
 /** Max length accepted for the free-text list search `q` parameter. */
 export const MAX_SEARCH_QUERY_LENGTH = 200;
 

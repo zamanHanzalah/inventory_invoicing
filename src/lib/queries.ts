@@ -343,6 +343,29 @@ export type DatabaseTableData = {
   clearRule: string | null;
 };
 
+export type BackupKind = "automatic" | "manual";
+
+export type BackupRow = {
+  id: number;
+  name: string | null;
+  kind: BackupKind;
+  rowCount: number;
+  sizeBytes: number;
+  createdBy: number | null;
+  createdByUsername: string | null;
+  createdAt: string;
+};
+
+export type BackupListResponse = Paged<BackupRow> & {
+  latestAutomaticAt: string | null;
+};
+
+export type BackupFilters = ListFilters & {
+  kind?: string;
+  dateFrom?: string;
+  dateTo?: string;
+};
+
 export type DatabaseClearResult = {
   ok: true;
   target: "table" | "preset";
@@ -1095,6 +1118,75 @@ export function useClearDatabaseData() {
     }) => post<DatabaseClearResult>("/admin/database/clear", values),
     onSuccess: invalidate,
   });
+}
+
+/* ------------------------------------------------------------------ backups */
+
+export function useBackups(filters: BackupFilters = {}, enabled = true) {
+  const params: QueryParams = {
+    q: filters.q,
+    kind: filters.kind,
+    dateFrom: filters.dateFrom,
+    dateTo: filters.dateTo,
+    page: filters.page,
+    pageSize: filters.pageSize,
+    sortBy: filters.sortBy,
+    sortDir: filters.sortDir,
+  };
+  return useQuery({
+    queryKey: ["backups", params],
+    queryFn: () =>
+      apiFetch<BackupListResponse>(`/admin/database/backups${qs(params)}`),
+    enabled,
+  });
+}
+
+export function useCreateBackup() {
+  const invalidate = useInvalidateAll();
+  return useMutation({
+    mutationFn: (values: { name?: string }) =>
+      post<BackupRow>("/admin/database/backups", values),
+    onSuccess: invalidate,
+  });
+}
+
+export function useDeleteBackup() {
+  const invalidate = useInvalidateAll();
+  return useMutation({
+    mutationFn: (id: number) =>
+      apiFetch<{ ok: true }>(`/admin/database/backups/${id}`, {
+        method: "DELETE",
+      }),
+    onSuccess: invalidate,
+  });
+}
+
+/** Downloads a backup's JSON payload and triggers a browser save. */
+export async function downloadBackup(backup: {
+  id: number;
+  name: string | null;
+  kind: BackupKind;
+}): Promise<void> {
+  const response = await fetch(`/api/admin/database/backups/${backup.id}/download`, {
+    credentials: "same-origin",
+  });
+  if (!response.ok) {
+    throw new Error(`Download failed with status ${response.status}.`);
+  }
+  const blob = await response.blob();
+  const slug = (backup.name || backup.kind)
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/^-+|-+$/g, "") || "backup";
+  const filename = `backup-${backup.id}-${slug}.json`;
+  const url = URL.createObjectURL(blob);
+  const anchor = document.createElement("a");
+  anchor.href = url;
+  anchor.download = filename;
+  document.body.appendChild(anchor);
+  anchor.click();
+  anchor.remove();
+  URL.revokeObjectURL(url);
 }
 
 /* ------------------------------------------------------------------- health */

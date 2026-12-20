@@ -7,6 +7,7 @@ import {
   Contact,
   Database as DatabaseIcon,
   Factory,
+  HardDriveDownload,
   KeyRound,
   LayoutDashboard,
   LogOut,
@@ -144,7 +145,8 @@ const DATABASE_GROUP: NavGroup = {
   icon: DatabaseIcon,
   standalone: true,
   items: [
-    { to: "/database", label: "Database", icon: DatabaseIcon, roles: ADMINS },
+    { to: "/database", label: "Database", icon: DatabaseIcon, roles: ADMINS, end: true },
+    { to: "/database/backups", label: "Backups", icon: HardDriveDownload, roles: ADMINS },
   ],
 };
 
