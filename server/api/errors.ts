@@ -280,6 +280,12 @@ export function translateDatabaseError(error: unknown): AppError | null {
     if (message.includes("invoices are immutable")) {
       return forbidden("Invoices cannot be modified or deleted once generated.");
     }
+    if (message.includes("inventory_items status/order consistency violated")) {
+      return conflict(
+        "That IMEI's stock status is inconsistent and the change was rejected.",
+        "INVENTORY_STATE",
+      );
+    }
     return badRequest("The database rejected that change.", "constraint");
   }
 

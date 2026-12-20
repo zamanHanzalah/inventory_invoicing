@@ -248,10 +248,9 @@ export const inventoryItems = mysqlTable(
       sql`char_length(imei) = 15 AND imei REGEXP '^[0-9]{15}$'`,
     ),
     check("inventory_items_status_valid", sql`status IN ('in_stock','sold')`),
-    check(
-      "inventory_items_status_consistency",
-      sql`(status = 'in_stock' AND order_id IS NULL) OR (status = 'sold' AND order_id IS NOT NULL)`,
-    ),
+    // status/order consistency cannot be a CHECK on MariaDB (order_id is part
+    // of a foreign key) — enforced by the inventory_items_consistency_* triggers
+    // in server/db/migrations.ts.
   ],
 );
 

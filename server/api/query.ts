@@ -77,19 +77,17 @@ export function resolveSort<T>(
   return { column: columns[key], key, dir };
 }
 
-function escapeLike(value: string): string {
-  return value.replace(/[\\%_]/g, (match) => `\\${match}`);
-}
-
 /** Case-insensitive substring match across the given columns (escaped LIKE). */
 export function textMatch(
   q: string,
   columns: Array<SQL | AnyColumn>,
 ): SQL | undefined {
   if (!q) return undefined;
-  const pattern = `%${escapeLike(q.toLowerCase())}%`;
+  // MySQL treats a backslash in a LIKE pattern as an escape already; the
+  // explicit ESCAPE clause is only accepted as a single plain character.
+  const pattern = `%${q.toLowerCase()}%`;
   const parts = columns.map(
-    (column) => sql`lower(coalesce(${column}, '')) LIKE ${pattern} ESCAPE '\\'`,
+    (column) => sql`lower(coalesce(${column}, '')) LIKE ${pattern}`,
   );
   return parts.length === 1 ? parts[0] : or(...parts);
 }
