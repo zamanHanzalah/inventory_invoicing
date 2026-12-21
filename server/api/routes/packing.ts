@@ -187,14 +187,15 @@ packingRouter.get("/packing/orders", async (req, res) => {
       status: orders.status,
       scannedUnits: sql<number>`(select count(*) from inventory_items where inventory_items.order_id = ${orders.id})`,
       phoneCount: sql<number>`(select count(distinct phone_model_id) from inventory_items where inventory_items.order_id = ${orders.id})`,
-      missingPrices: sql<number>`(
-        select count(*) from (
-          select distinct phone_model_id from inventory_items where inventory_items.order_id = ${orders.id}
-        ) ii
-        where not exists (
-          select 1 from order_items oi where oi.order_id = ${orders.id} and oi.phone_model_id = ii.phone_model_id
-        )
-      )`,
+      // Count of scanned phone types whose order line exists. Kept as a plain
+      // correlated subquery (no derived table in FROM) because MySQL/MariaDB
+      // cannot reference the outer `orders.id` from a subquery in FROM.
+      pricedCount: sql<number>`(select count(*) from order_items oi
+        where oi.order_id = ${orders.id}
+          and exists (
+            select 1 from inventory_items ii
+            where ii.order_id = ${orders.id} and ii.phone_model_id = oi.phone_model_id
+          ))`,
     })
     .from(orders)
     .innerJoin(customers, eq(customers.id, orders.customerId))
@@ -208,6 +209,9 @@ packingRouter.get("/packing/orders", async (req, res) => {
 
   const items = rows.map((row) => {
     const scannedUnits = Number(row.scannedUnits);
+    const phoneCount = Number(row.phoneCount);
+    const pricedCount = Number(row.pricedCount);
+    const missingPrices = Math.max(0, phoneCount - pricedCount);
     return {
       id: row.id,
       orderNumber: row.orderNumber,
@@ -215,10 +219,10 @@ packingRouter.get("/packing/orders", async (req, res) => {
       createdAt: row.createdAt,
       status: row.status,
       scannedUnits,
-      phoneCount: Number(row.phoneCount),
-      pricedCount: Number(row.phoneCount) - Number(row.missingPrices),
-      missingPrices: Number(row.missingPrices),
-      isReadyToPack: scannedUnits > 0 && Number(row.missingPrices) === 0,
+      phoneCount,
+      pricedCount,
+      missingPrices,
+      isReadyToPack: scannedUnits > 0 && missingPrices === 0,
     };
   });
 
