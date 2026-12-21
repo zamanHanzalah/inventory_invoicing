@@ -4,6 +4,7 @@ import { useForm } from "react-hook-form";
 import { zodResolver } from "@hookform/resolvers/zod";
 import {
   Archive,
+  FileSpreadsheet,
   Loader2,
   Plus,
   RotateCcw,
@@ -13,6 +14,7 @@ import {
 import { toast } from "sonner";
 import { PageHeader } from "@/components/PageHeader";
 import { ModelCard } from "@/components/shipments/ModelCard";
+import { BulkImportDialog } from "@/components/shipments/BulkImportDialog";
 import { EmptyState } from "@/components/EmptyState";
 import { StatusChip } from "@/components/StatusChip";
 import { ConfirmDialog } from "@/components/ConfirmDialog";
@@ -56,6 +58,7 @@ export default function ShipmentDetail() {
   );
   const [confirmOpen, setConfirmOpen] = useState(false);
   const [deleteOpen, setDeleteOpen] = useState(false);
+  const [bulkImportOpen, setBulkImportOpen] = useState(false);
 
   const form = useForm<PhoneModelFormValues>({
     resolver: zodResolver(phoneModelFormSchema),
@@ -196,6 +199,17 @@ export default function ShipmentDetail() {
             <StatusChip status={shipment.status} />
             {canManage ? (
               <>
+                {isActive ? (
+                  <Button
+                    type="button"
+                    variant="outline"
+                    onClick={() => setBulkImportOpen(true)}
+                    className="h-11 rounded-2xl px-4 text-[14px]"
+                  >
+                    <FileSpreadsheet className="mr-1.5 h-4 w-4" />
+                    Bulk import from Excel
+                  </Button>
+                ) : null}
                 <Button
                   type="button"
                   variant={isActive ? "default" : "outline"}
@@ -372,6 +386,16 @@ export default function ShipmentDetail() {
           ))}
         </div>
       )}
+
+      <BulkImportDialog
+        open={bulkImportOpen}
+        onOpenChange={setBulkImportOpen}
+        shipmentId={shipment.id}
+        shipmentModels={shipment.models.map((model) => ({
+          name: model.modelName,
+          cost: model.cost ?? null,
+        }))}
+      />
 
       <ConfirmDialog
         open={confirmOpen}

@@ -51,6 +51,19 @@ export function summarizeAudit(
     return `Added ${count} ${plural(count, "IMEI")}`;
   }
 
+  if (action === "bulk_import_imeis") {
+    const imported = Number(details.imported ?? 0);
+    const models =
+      details.models &&
+      typeof details.models === "object" &&
+      !Array.isArray(details.models)
+        ? Object.keys(details.models as Record<string, unknown>).length
+        : 0;
+    const skipped = Number(details.skipped ?? 0);
+    const base = `Imported ${imported} ${plural(imported, "IMEI")} across ${models} ${plural(models, "model")}`;
+    return skipped > 0 ? `${base} · ${skipped} skipped` : base;
+  }
+
   switch (action) {
     case "shipment.complete":
       return "Shipment marked completed";
@@ -234,6 +247,19 @@ export function auditContext(
       typeof rejected === "number" ? rejected : Number(rejected ?? 0);
     if (rejectedCount > 0) {
       parts.push(`${rejectedCount} rejected`);
+    }
+  }
+  if (action === "bulk_import_imeis") {
+    const fileName = stringValue(details.fileName);
+    if (fileName) parts.push(fileName);
+    const skipped = Number(details.skipped ?? 0);
+    if (skipped > 0) parts.push(`${skipped} skipped`);
+    const counts = details.counts;
+    if (counts && typeof counts === "object" && !Array.isArray(counts)) {
+      const entries = Object.entries(counts as Record<string, unknown>)
+        .filter(([, value]) => Number(value ?? 0) > 0)
+        .map(([key, value]) => `${key}: ${Number(value)}`);
+      if (entries.length > 0) parts.push(entries.join(", "));
     }
   }
   if (action === "permission_denied") {

@@ -57,6 +57,7 @@ const ACTION_OPTIONS = [
   "shipment.create",
   "shipment.complete",
   "shipment.reactivate",
+  "bulk_import_imeis",
   "model.create",
   "model.delete",
   "inventory.intake",

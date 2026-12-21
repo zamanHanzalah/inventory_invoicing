@@ -8,6 +8,8 @@ import { z } from "zod";
 export const MAX_UNIT_PRICE = 10000;
 export const MAX_UNIT_COST = 10000;
 export const MAX_IMEI_BATCH = 200;
+export const MAX_BULK_IMPORT_ROWS = 5000;
+export const MAX_BULK_IMPORT_FILE_BYTES = 10 * 1024 * 1024;
 export const MIN_PASSWORD_LENGTH = 8;
 
 export const IMEI_ERROR = "IMEI must be exactly 15 digits, numeric only.";
@@ -55,6 +57,13 @@ export const MESSAGES = {
   databasePasswordRequired: "Enter your password to confirm this action.",
   protectedTable: "This table is protected and cannot be cleared.",
   adminActionForbidden: "Only an admin can perform this action.",
+  bulkImportTooManyRows: `This file has more than ${MAX_BULK_IMPORT_ROWS.toLocaleString("en-US")} rows. Split it into smaller files and try again.`,
+  bulkImportFileTooLarge:
+    "That file is larger than 10 MB. Split it into smaller files and try again.",
+  bulkImportNoValidRows: "There are no valid IMEIs to import.",
+  bulkImportCostMissing:
+    "Enter a unit cost for every phone model that has valid IMEIs.",
+  bulkImportModelNameTooLong: "Model name must be 100 characters or fewer.",
 } as const;
 
 export const CLEAR_DATA_CONFIRMATION = "CLEAR DATA";
@@ -439,3 +448,59 @@ export const PACKABLE_STATUSES = ["draft", "packed"] as const;
 
 export const ORDER_STATUSES = ["draft", "packed", "invoiced"] as const;
 export const INVENTORY_STATUSES = ["in_stock", "sold"] as const;
+
+/* --------------------------------------------------------- bulk Excel import */
+
+/** Why a spreadsheet row was skipped during a bulk import. */
+export const IMPORT_OUTCOMES = [
+  "invalid_format",
+  "missing_model",
+  "duplicate_in_file",
+  "already_in_db",
+  "already_sold",
+] as const;
+export type ImportOutcome = (typeof IMPORT_OUTCOMES)[number];
+
+/** Trim and collapse internal runs of whitespace. */
+export function normalizeModelName(name: string): string {
+  return name.trim().replace(/\s+/g, " ");
+}
+
+/** Grouping/lookup key: normalized name, lower-cased. */
+export function modelNameKey(name: string): string {
+  return normalizeModelName(name).toLowerCase();
+}
+
+/** `[modelIndex, sheetIndex, rowNumber, rawImei]` — compact per-row tuple. */
+export const bulkImportRowSchema = z.tuple([
+  z.number().int().min(0),
+  z.number().int().min(0),
+  z.number().int().min(1),
+  z.string().max(64),
+]);
+
+export const bulkImportCheckSchema = z.object({
+  modelNames: z.array(z.string().max(400)).max(MAX_BULK_IMPORT_ROWS).default([]),
+  imeis: z.array(z.string().max(64)).max(MAX_BULK_IMPORT_ROWS).default([]),
+  sheets: z.array(z.string().max(200)).max(200).default([]),
+});
+export type BulkImportCheckInput = z.infer<typeof bulkImportCheckSchema>;
+
+export const bulkImportCommitSchema = z.object({
+  fileName: z.string().trim().max(255).optional(),
+  sheets: z.array(z.string().max(200)).max(200).default([]),
+  models: z
+    .array(
+      z.object({
+        name: modelNameSchema,
+        cost: costSchema,
+      }),
+    )
+    .min(1, "Add at least one phone model.")
+    .max(MAX_BULK_IMPORT_ROWS),
+  rows: z
+    .array(bulkImportRowSchema)
+    .min(1, "There are no rows to import.")
+    .max(MAX_BULK_IMPORT_ROWS, MESSAGES.bulkImportTooManyRows),
+});
+export type BulkImportCommitInput = z.infer<typeof bulkImportCommitSchema>;

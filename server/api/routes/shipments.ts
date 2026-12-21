@@ -1,5 +1,5 @@
 import { Router } from "express";
-import { and, asc, desc, eq, sql } from "drizzle-orm";
+import { and, asc, desc, eq, inArray, sql } from "drizzle-orm";
 import { db } from "../../db/client";
 import {
   inventoryItems,
@@ -7,12 +7,17 @@ import {
   shipmentPhoneModels,
   shipments,
   suppliers,
+  type LedgerDb,
 } from "../../db/schema";
 import {
+  MAX_BULK_IMPORT_ROWS,
   MESSAGES,
   SHIPMENT_STATUSES,
+  bulkImportCheckSchema,
+  bulkImportCommitSchema,
   shipmentFormSchema,
   shipmentStatusUpdateSchema,
+  type ImportOutcome,
   type ShipmentStatus,
 } from "../../../src/lib/validation";
 import {
@@ -401,3 +406,456 @@ shipmentsRouter.delete("/shipments/:id", requireManager, async (req, res) => {
 
   res.json({ ok: true });
 });
+
+/* ------------------------------------------------ bulk Excel IMEI import */
+
+const BULK_LOOKUP_CHUNK = 500;
+const BULK_INSERT_CHUNK = 250;
+const BULK_AUDIT_SKIP_CAP = 200;
+const REASON_TEXT: Record<ImportOutcome, string> = {
+  invalid_format: "Invalid IMEI (must be 15 numeric digits)",
+  missing_model: "Missing model name",
+  duplicate_in_file: "Duplicate IMEI in file",
+  already_in_db: "IMEI already in inventory",
+  already_sold: "IMEI already sold",
+};
+
+function chunk<T>(items: T[], size: number): T[][] {
+  const out: T[][] = [];
+  for (let i = 0; i < items.length; i += size) out.push(items.slice(i, i + size));
+  return out;
+}
+
+async function activeShipmentOrThrow(dbh: LedgerDb, shipmentId: number) {
+  const shipment = (
+    await dbh
+      .select({ id: shipments.id, status: shipments.status })
+      .from(shipments)
+      .where(eq(shipments.id, shipmentId))
+  )[0];
+  if (!shipment) throw notFound(MESSAGES.shipmentNotFound, "SHIPMENT_NOT_FOUND");
+  if (shipment.status !== "active") {
+    throw conflict(MESSAGES.shipmentCompleted, "SHIPMENT_COMPLETED");
+  }
+  return shipment;
+}
+
+/** Finds a shared phone type by name (case-insensitive, normalized). */
+async function findPhoneTypeByName(dbh: LedgerDb, name: string) {
+  const rows = await dbh
+    .select()
+    .from(phoneModels)
+    .where(sql`lower(${phoneModels.modelName}) = lower(${name})`);
+  return rows[0];
+}
+
+/**
+ * Pre-check for the preview: reports which IMEIs already exist (in stock vs
+ * sold) and whether each model name matches an existing phone type on this
+ * shipment. Manager-only; the commit endpoint re-validates everything.
+ */
+shipmentsRouter.post(
+  "/shipments/:id/bulk-import/check",
+  requireManager,
+  async (req, res) => {
+    const shipmentId = parseId(req.params.id, "shipment id");
+    const input = parseBody(bulkImportCheckSchema, req.body);
+    await activeShipmentOrThrow(db, shipmentId);
+
+    const modelNames = Array.from(
+      new Set(input.modelNames.map((n) => n.trim()).filter(Boolean)),
+    );
+    const imeis = Array.from(new Set(input.imeis.map((n) => n.trim()).filter(Boolean)));
+
+    const models: Array<{
+      name: string;
+      matchedModelId: number | null;
+      matchedModelName: string | null;
+      onShipment: boolean;
+      existingCost: number | null;
+    }> = [];
+
+    for (const name of modelNames) {
+      const phoneType = await findPhoneTypeByName(db, name);
+      let onShipment = false;
+      let existingCost: number | null = null;
+      if (phoneType) {
+        const link = (
+          await db
+            .select({ cost: shipmentPhoneModels.cost })
+            .from(shipmentPhoneModels)
+            .where(
+              and(
+                eq(shipmentPhoneModels.shipmentId, shipmentId),
+                eq(shipmentPhoneModels.phoneModelId, phoneType.id),
+              ),
+            )
+        )[0];
+        if (link) {
+          onShipment = true;
+          existingCost = link.cost ?? null;
+        }
+      }
+      models.push({
+        name,
+        matchedModelId: phoneType?.id ?? null,
+        matchedModelName: phoneType?.modelName ?? null,
+        onShipment,
+        existingCost,
+      });
+    }
+
+    const alreadyInDb: string[] = [];
+    const alreadySold: string[] = [];
+    for (const batch of chunk(imeis, BULK_LOOKUP_CHUNK)) {
+      const found = await db
+        .select({ imei: inventoryItems.imei, status: inventoryItems.status })
+        .from(inventoryItems)
+        .where(inArray(inventoryItems.imei, batch));
+      for (const row of found) {
+        if (row.status === "sold") alreadySold.push(row.imei);
+        else alreadyInDb.push(row.imei);
+      }
+    }
+
+    res.json({
+      models,
+      imeis: { alreadyInDb, alreadySold },
+      counts: { alreadyInDb: alreadyInDb.length, alreadySold: alreadySold.length },
+    });
+  },
+);
+
+type BulkSkippedDetail = {
+  modelIndex: number;
+  sheetIndex: number;
+  sheetName: string;
+  rowNumber: number;
+  imei: string;
+  outcome: ImportOutcome;
+  reason: string;
+};
+
+/**
+ * Bulk import IMEIs from a parsed spreadsheet. Re-validates everything inside
+ * one transaction: creates/reuses phone types (case-insensitive), links them to
+ * the shipment with the supplied cost, and inserts the valid IMEIs with the
+ * cost snapshotted. Writes one grouped audit row.
+ */
+shipmentsRouter.post(
+  "/shipments/:id/bulk-import",
+  requireManager,
+  async (req, res) => {
+    const actor = currentUser(req);
+    const shipmentId = parseId(req.params.id, "shipment id");
+    const input = parseBody(bulkImportCommitSchema, req.body);
+    const sheetNames = Array.isArray(input.sheets) ? input.sheets : [];
+
+    const shipment = await activeShipmentOrThrow(db, shipmentId);
+    const nowIso = new Date().toISOString();
+
+    type ResolvedModel = {
+      id: number;
+      name: string;
+      cost: number;
+      created: boolean;
+      importedCount: number;
+    };
+
+    const result = await db.transaction(async (tx) => {
+      const skippedDetails: BulkSkippedDetail[] = [];
+      const counts = {
+        invalidFormat: 0,
+        missingModel: 0,
+        duplicateInFile: 0,
+        alreadyInDb: 0,
+        alreadySold: 0,
+      };
+      const pushSkip = (entry: Omit<BulkSkippedDetail, "reason">, reason: string) => {
+        skippedDetails.push({ ...entry, reason });
+      };
+
+      // 1. Classify rows (format, missing model, duplicate in file).
+      const seenInFile = new Set<string>();
+      const candidates: Array<{
+        modelIndex: number;
+        sheetIndex: number;
+        rowNumber: number;
+        imei: string;
+      }> = [];
+
+      for (const [modelIndex, sheetIndex, rowNumber, rawImei] of input.rows) {
+        const imei = String(rawImei ?? "")
+          .replace(/[\s-]/g, "")
+          .trim();
+        if (!/^\d{15}$/.test(imei)) {
+          counts.invalidFormat += 1;
+          pushSkip(
+            {
+              modelIndex,
+              sheetIndex,
+              sheetName: sheetNames[sheetIndex] ?? `Sheet ${sheetIndex + 1}`,
+              rowNumber,
+              imei,
+              outcome: "invalid_format",
+            },
+            REASON_TEXT.invalid_format,
+          );
+          continue;
+        }
+        const modelValue = input.models[modelIndex];
+        if (!modelValue || modelValue.name.trim() === "") {
+          counts.missingModel += 1;
+          pushSkip(
+            {
+              modelIndex,
+              sheetIndex,
+              sheetName: sheetNames[sheetIndex] ?? `Sheet ${sheetIndex + 1}`,
+              rowNumber,
+              imei,
+              outcome: "missing_model",
+            },
+            REASON_TEXT.missing_model,
+          );
+          continue;
+        }
+        if (seenInFile.has(imei)) {
+          counts.duplicateInFile += 1;
+          pushSkip(
+            {
+              modelIndex,
+              sheetIndex,
+              sheetName: sheetNames[sheetIndex] ?? `Sheet ${sheetIndex + 1}`,
+              rowNumber,
+              imei,
+              outcome: "duplicate_in_file",
+            },
+            REASON_TEXT.duplicate_in_file,
+          );
+          continue;
+        }
+        seenInFile.add(imei);
+        candidates.push({ modelIndex, sheetIndex, rowNumber, imei });
+      }
+
+      // 2. Check existing IMEIs (already in DB / already sold).
+      const existingByImei = new Map<string, "in_stock" | "sold">();
+      for (const batch of chunk(
+        candidates.map((c) => c.imei),
+        BULK_LOOKUP_CHUNK,
+      )) {
+        const found = await tx
+          .select({ imei: inventoryItems.imei, status: inventoryItems.status })
+          .from(inventoryItems)
+          .where(inArray(inventoryItems.imei, batch));
+        for (const row of found) {
+          existingByImei.set(row.imei, row.status === "sold" ? "sold" : "in_stock");
+        }
+      }
+
+      const eligible: Array<{
+        modelIndex: number;
+        sheetIndex: number;
+        rowNumber: number;
+        imei: string;
+      }> = [];
+      for (const candidate of candidates) {
+        const existingStatus = existingByImei.get(candidate.imei);
+        if (existingStatus) {
+          const outcome: ImportOutcome =
+            existingStatus === "sold" ? "already_sold" : "already_in_db";
+          if (outcome === "already_sold") counts.alreadySold += 1;
+          else counts.alreadyInDb += 1;
+          pushSkip(
+            {
+              modelIndex: candidate.modelIndex,
+              sheetIndex: candidate.sheetIndex,
+              sheetName:
+                sheetNames[candidate.sheetIndex] ?? `Sheet ${candidate.sheetIndex + 1}`,
+              rowNumber: candidate.rowNumber,
+              imei: candidate.imei,
+              outcome,
+            },
+            REASON_TEXT[outcome],
+          );
+          continue;
+        }
+        eligible.push(candidate);
+      }
+
+      // 3. Resolve models that actually have eligible IMEIs + link with cost.
+      const usedModelIndexes = new Set(eligible.map((c) => c.modelIndex));
+      const resolvedModels: ResolvedModel[] = [];
+      const modelIndexToResolved = new Map<number, ResolvedModel>();
+
+      for (let modelIndex = 0; modelIndex < input.models.length; modelIndex += 1) {
+        if (!usedModelIndexes.has(modelIndex)) continue;
+        const model = input.models[modelIndex];
+        const trimmedName = model.name.trim().replace(/\s+/g, " ");
+        const key = trimmedName.toLowerCase();
+        const already = resolvedModels.find(
+          (entry) => entry.name.trim().toLowerCase() === key,
+        );
+        if (already) {
+          modelIndexToResolved.set(modelIndex, already);
+          continue;
+        }
+
+        let phoneType = await findPhoneTypeByName(tx, trimmedName);
+        let created = false;
+        if (!phoneType) {
+          const [{ id: createdId }] = await tx
+            .insert(phoneModels)
+            .values({ modelName: trimmedName, createdAt: nowIso })
+            .$returningId();
+          phoneType = (
+            await tx.select().from(phoneModels).where(eq(phoneModels.id, createdId))
+          )[0];
+          created = true;
+        }
+
+        const resolved: ResolvedModel = {
+          id: phoneType.id,
+          name: phoneType.modelName,
+          cost: model.cost,
+          created,
+          importedCount: 0,
+        };
+        resolvedModels.push(resolved);
+        modelIndexToResolved.set(modelIndex, resolved);
+
+        const link = (
+          await tx
+            .select({ id: shipmentPhoneModels.id, cost: shipmentPhoneModels.cost })
+            .from(shipmentPhoneModels)
+            .where(
+              and(
+                eq(shipmentPhoneModels.shipmentId, shipmentId),
+                eq(shipmentPhoneModels.phoneModelId, phoneType.id),
+              ),
+            )
+        )[0];
+
+        if (link) {
+          if (link.cost === null || Number(link.cost) !== model.cost) {
+            await tx
+              .update(shipmentPhoneModels)
+              .set({ cost: model.cost })
+              .where(eq(shipmentPhoneModels.id, link.id));
+            // Hybrid rule: unsold units adopt the new cost, sold units stay locked.
+            await tx
+              .update(inventoryItems)
+              .set({ cost: model.cost })
+              .where(
+                and(
+                  eq(inventoryItems.phoneModelId, phoneType.id),
+                  eq(inventoryItems.shipmentId, shipmentId),
+                  eq(inventoryItems.status, "in_stock"),
+                ),
+              );
+          }
+        } else {
+          await tx.insert(shipmentPhoneModels).values({
+            shipmentId,
+            phoneModelId: phoneType.id,
+            cost: model.cost,
+            createdAt: nowIso,
+          });
+        }
+      }
+
+      // 4. Insert the eligible IMEIs with the cost snapshotted.
+      const toInsert: Array<{
+        phoneModelId: number;
+        imei: string;
+        status: "in_stock";
+        receivedAt: string;
+        cost: number;
+        shipmentId: number;
+      }> = [];
+
+      for (const entry of eligible) {
+        const resolved = modelIndexToResolved.get(entry.modelIndex);
+        if (!resolved) continue;
+        resolved.importedCount += 1;
+        toInsert.push({
+          phoneModelId: resolved.id,
+          imei: entry.imei,
+          status: "in_stock",
+          receivedAt: nowIso,
+          cost: resolved.cost,
+          shipmentId,
+        });
+      }
+
+      for (const batch of chunk(toInsert, BULK_INSERT_CHUNK)) {
+        await tx.insert(inventoryItems).values(batch);
+      }
+
+      return {
+        imported: toInsert.length,
+        skipped: skippedDetails.length,
+        counts,
+        skippedDetails,
+        resolvedModels,
+        shipmentStatus: shipment.status,
+      };
+    });
+
+    const importedModels = result.resolvedModels.filter(
+      (model) => model.importedCount > 0,
+    );
+
+    if (result.imported > 0) {
+      const modelCostMap: Record<string, { cost: number; imported: number }> = {};
+      for (const model of importedModels) {
+        modelCostMap[model.name] = { cost: model.cost, imported: model.importedCount };
+      }
+      void logAudit({
+        userId: actor.id,
+        action: "bulk_import_imeis",
+        entityType: "shipment",
+        entityId: shipmentId,
+        details: {
+          shipmentId,
+          shipmentStatus: result.shipmentStatus,
+          fileName: input.fileName ?? null,
+          models: modelCostMap,
+          imported: result.imported,
+          skipped: result.skipped,
+          counts: {
+            invalidFormat: result.counts.invalidFormat,
+            missingModel: result.counts.missingModel,
+            duplicateInFile: result.counts.duplicateInFile,
+            alreadyInDb: result.counts.alreadyInDb,
+            alreadySold: result.counts.alreadySold,
+          },
+          skipReasons: result.skippedDetails
+            .slice(0, BULK_AUDIT_SKIP_CAP)
+            .map((entry) => ({
+              sheet: entry.sheetName,
+              row: entry.rowNumber,
+              imei: entry.imei,
+              reason: entry.outcome,
+            })),
+          skipReasonsTruncated: result.skippedDetails.length > BULK_AUDIT_SKIP_CAP,
+        },
+      });
+    }
+
+    res.json({
+      imported: result.imported,
+      skipped: result.skipped,
+      modelsImported: importedModels.length,
+      models: result.resolvedModels.map((model) => ({
+        id: model.id,
+        name: model.name,
+        cost: model.cost,
+        created: model.created,
+        importedCount: model.importedCount,
+      })),
+      skippedReasons: result.skippedDetails,
+      counts: result.counts,
+    });
+  },
+);

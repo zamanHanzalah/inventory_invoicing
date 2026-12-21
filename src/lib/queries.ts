@@ -687,6 +687,71 @@ export function useUpdateShipmentStatus(shipmentId: number) {
   });
 }
 
+export type BulkImportCheckResponse = {
+  models: Array<{
+    name: string;
+    matchedModelId: number | null;
+    matchedModelName: string | null;
+    onShipment: boolean;
+    existingCost: number | null;
+  }>;
+  imeis: { alreadyInDb: string[]; alreadySold: string[] };
+  counts: { alreadyInDb: number; alreadySold: number };
+};
+
+export type BulkImportRequest = {
+  fileName: string;
+  sheets: string[];
+  models: Array<{ name: string; cost: number }>;
+  /** [modelIndex, sheetIndex, rowNumber, imei] */
+  rows: Array<[number, number, number, string]>;
+};
+
+export type BulkImportResponse = {
+  imported: number;
+  skipped: number;
+  modelsImported: number;
+  models: Array<{
+    id: number;
+    name: string;
+    cost: number;
+    created: boolean;
+    importedCount: number;
+  }>;
+  skippedReasons: Array<{
+    modelIndex: number;
+    sheetIndex: number;
+    sheetName: string;
+    rowNumber: number;
+    imei: string;
+    outcome: string;
+    reason: string;
+  }>;
+  counts: {
+    invalidFormat: number;
+    missingModel: number;
+    duplicateInFile: number;
+    alreadyInDb: number;
+    alreadySold: number;
+  };
+};
+
+export function useBulkImportCheck(shipmentId: number) {
+  return useMutation({
+    mutationFn: (values: { modelNames: string[]; imeis: string[]; sheets: string[] }) =>
+      post<BulkImportCheckResponse>(`/shipments/${shipmentId}/bulk-import/check`, values),
+  });
+}
+
+export function useBulkImport(shipmentId: number) {
+  const invalidate = useInvalidateAll();
+  return useMutation({
+    mutationFn: (values: BulkImportRequest) =>
+      post<BulkImportResponse>(`/shipments/${shipmentId}/bulk-import`, values),
+    onSuccess: invalidate,
+  });
+}
+
 export function useAddImeis() {
   const invalidate = useInvalidateAll();
   return useMutation({
